@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+/*
+ * A full-window drafting table. Quiet chrome on three sides; the sheet carries the color:
+ * an engineering pad in light, a cutting mat in dark. Orange is the only loud thing and means "live".
+ *
+ * The canvas reads these tokens at runtime (readColors in app/cad/editor.ts) and parses the
+ * colors as hex, so keep every color here a literal #rrggbb value.
+ */
+@theme {
+  --font-sans: "Barlow", "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
+
+  --color-paper: #eef1df;
+  --color-grid: #2f7d4f;
+  --color-ink: #19231d;
+  --color-muted: #5a685d;
+  --color-chrome: #f8f9f1;
+  --color-chrome-2: #e8ecda;
+  --color-line: #c9d0b8;
+  --color-accent: #d4470c;
+  --color-on-accent: #ffffff;
+  --color-dim: #1c4e9e;
+  --color-wood: #d6a55c;
+  --color-claude: #c15f3c;
+}
+
+:root {
+  --grid-a: 0.15;
+  --grid-b: 0.36;
+  --wood-a: 0.42;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: #12372c;
+    --color-grid: #d9f2df;
+    --color-ink: #eef4e8;
+    --color-muted: #9db3a5;
+    --color-chrome: #0c231c;
+    --color-chrome-2: #153328;
+    --color-line: #2a4b3e;
+    --color-accent: #ff8f4d;
+    --color-on-accent: #1d0e04;
+    --color-dim: #a4ccff;
+    --color-wood: #e6bc7c;
+    --color-claude: #e8946f;
+    --grid-a: 0.08;
+    --grid-b: 0.2;
+    --wood-a: 0.26;
+    color-scheme: dark;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* In the base layer, so utilities like text-chrome on a button still win. */
+@layer base {
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    @apply bg-chrome font-sans text-[14px] leading-[1.35] text-ink antialiased;
+  }
+
+  button,
+  input,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+}
+
+/* Small reusable pieces. Everything else is utilities in the components. */
+@utility btn {
+  @apply inline-flex h-[30px] min-w-[30px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent bg-transparent px-[9px] hover:bg-chrome-2 disabled:cursor-default disabled:bg-transparent disabled:opacity-40;
+}
+
+@utility kbd {
+  @apply inline-block rounded border border-line bg-chrome-2 px-[5px] py-[2px] font-display text-[11px] font-semibold leading-none text-ink;
+}
+
+@utility eyebrow {
+  @apply m-0 mb-2 font-display text-xs font-semibold uppercase leading-none tracking-[0.1em] text-muted;
+}
+
+.icon-svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
