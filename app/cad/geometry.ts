@@ -312,6 +312,7 @@ export function normalizeDoc(d: any): Doc {
     ...(num(s.setback) && s.setback >= 0 ? { setback: s.setback } : {}),
     ...(s.mirror === true ? { mirror: true } : {}),
   });
+  const text = <K extends string>(key: K, v: unknown) => (typeof v === "string" && v.trim() ? { [key]: v.trim().slice(0, 120) } : {}) as { [P in K]?: string };
   const ids = new Set<string>();
   for (const s of Array.isArray(d.shapes) ? d.shapes.slice(0, 5000) : []) {
     if (!s || typeof s !== "object") continue;
@@ -321,9 +322,9 @@ export function normalizeDoc(d: any): Doc {
       const r: Omit<RectShape, "id"> = { t: "rect", cx: s.cx, cy: s.cy, w: s.w, h: s.h, rot: num(s.rot) ? s.rot : 0, fill: s.fill !== false, ...depth(s) };
       if (typeof s.name === "string" && s.name) r.name = s.name.slice(0, 120);
       o = r;
-    } else if (s.t === "circle" && num(s.cx) && num(s.cy) && num(s.r) && s.r > 0) o = { t: "circle", cx: s.cx, cy: s.cy, r: s.r, ...depth(s) };
+    } else if (s.t === "circle" && num(s.cx) && num(s.cy) && num(s.r) && s.r > 0) o = { t: "circle", cx: s.cx, cy: s.cy, r: s.r, ...depth(s), ...text("name", s.name) };
     else if (s.t === "slice" && num(s.cx) && num(s.cy) && num(s.w) && num(s.h) && s.w > 0 && s.h > 0 && isView(s.view))
-      o = { t: "slice", cx: s.cx, cy: s.cy, w: s.w, h: s.h, view: s.view };
+      o = { t: "slice", cx: s.cx, cy: s.cy, w: s.w, h: s.h, view: s.view, ...text("name", s.name), ...text("piece", s.piece) };
     else if (s.t === "dim") {
       const a = pt(s.a),
         b = pt(s.b);

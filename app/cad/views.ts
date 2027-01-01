@@ -27,9 +27,9 @@ export const VIEWS: Record<SliceView, ViewDef> = {
 export const VIEW_ORDER: SliceView[] = ["top", "bottom", "north", "east", "south", "west"];
 export const isView = (v: unknown): v is SliceView => typeof v === "string" && Object.hasOwn(VIEWS, v);
 
-/** `want` if no slice shows it yet, otherwise the most useful orientation still missing. */
-export function freeView(shapes: Shape[], want?: SliceView): SliceView {
-  const used = new Set(shapes.flatMap((s) => (s.t === "slice" ? [s.view] : [])));
+/** `want` if no slice of this piece shows it yet, otherwise the most useful orientation still missing. */
+export function freeView(shapes: Shape[], piece = "", want?: SliceView): SliceView {
+  const used = new Set(shapes.flatMap((s) => (s.t === "slice" && (s.piece || "") === piece ? [s.view] : [])));
   if (want && !used.has(want)) return want;
   return (["south", "east", "top", "north", "west", "bottom"] as const).find((v) => !used.has(v)) ?? want ?? "south";
 }

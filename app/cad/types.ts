@@ -26,14 +26,26 @@ export type RectShape = Depth & {
   fill: boolean;
   name?: string;
 };
-export type CircleShape = Depth & { id: string; t: "circle"; cx: number; cy: number; r: number };
+export type CircleShape = Depth & { id: string; t: "circle"; cx: number; cy: number; r: number; name?: string };
 export type DimShape = { id: string; t: "dim"; a: DimPt; b: DimPt; mode: "h" | "v" | "aligned"; off: number };
 export type TextShape = { id: string; t: "text"; x: number; y: number; text: string; size: number };
 
 /** Which side of the piece a slice looks at. South is the front. */
 export type SliceView = "top" | "bottom" | "north" | "east" | "south" | "west";
-/** A frame on the sheet: everything drawn inside it is one view of the piece. */
-export type SliceShape = { id: string; t: "slice"; cx: number; cy: number; w: number; h: number; view: SliceView };
+/** A frame on the sheet: everything drawn inside it is one view of a piece. */
+export type SliceShape = {
+  id: string;
+  t: "slice";
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  view: SliceView;
+  /** What this view is for, e.g. "Frame plan". A piece can have several views from the same side. */
+  name?: string;
+  /** Which piece it shows, when the sheet holds more than one. */
+  piece?: string;
+};
 
 export type Shape = LineShape | RectShape | CircleShape | DimShape | TextShape | SliceShape;
 export type ShapeType = Shape["t"];

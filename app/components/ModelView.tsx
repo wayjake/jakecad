@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { VIEW_ORDER, VIEWS } from "~/cad/views";
 import { useEditor, useUI } from "./editor-context";
 import type { Camera, Look } from "./ModelCanvas";
@@ -6,6 +6,7 @@ import type { Camera, Look } from "./ModelCanvas";
 const ModelCanvas = lazy(() => import("./ModelCanvas"));
 
 const chip = "h-[26px] cursor-pointer rounded-[5px] border border-line bg-chrome px-2 text-[13px] hover:bg-chrome-2";
+const on = chip.replace("bg-chrome ", "!border-ink !bg-ink text-chrome ");
 
 /** The slices on the sheet, put together as solid parts. Fills whatever box it is placed in. */
 export function ModelView() {
@@ -14,8 +15,26 @@ export function ModelView() {
   const [look, setLook] = useState<Look>({ from: "iso" });
   const pick = useCallback((ids: string[], add: boolean) => ed.selectIds(add ? [...ed.core.selection(), ...ids] : ids), [ed]);
 
-  const count = model?.solids.length ?? 0,
-    views = model?.views.length ?? 0;
+  const [chosen, setChosen] = useState<string | null>(null);
+  const pieces = model?.pieces ?? [];
+  const piece = pieces.length > 1 && pieces.some((p) => p.name === chosen) ? chosen : null; // null shows them all
+  const show = (name: string | null) => {
+    setChosen(name);
+    setLook((was) => ({ ...was })); // look again, so the camera frames it
+  };
+  // a part picked on the sheet brings up the piece it belongs to
+  useEffect(() => {
+    if (piece === null || !model || !selection.length) return;
+    const ids = new Set(selection),
+      of = new Set(model.solids.filter((s) => s.ids.some((id) => ids.has(id))).map((s) => s.piece));
+    if (of.size === 1 && !of.has(piece)) show([...of][0]);
+  }, [selection]);
+
+  const shown = pieces.filter((p) => piece === null || p.name === piece),
+    count = model?.solids.length ?? 0,
+    parts = shown.reduce((n, p) => n + p.parts, 0),
+    views = shown.reduce((n, p) => n + p.slices, 0),
+    issues = model?.issues.filter((i) => piece === null || i.piece === piece) ?? [];
   const cams: [Camera, string, string][] = [["iso", "3D", "From the front corner"], ...VIEW_ORDER.map((v) => [v, VIEWS[v].short, `From the ${VIEWS[v].label.toLowerCase()} (${VIEWS[v].also})`] as [Camera, string, string])];
 
   return (
@@ -23,7 +42,7 @@ export function ModelView() {
       {model && count > 0 && (
         <Guard fallback={<Message title="3D isn't available">The 3D view could not start in this browser. The sheet still works as usual.</Message>}>
           <Suspense fallback={null}>
-            <ModelCanvas model={model} selection={selection} look={look} dims={modelDims ? units : null} onPick={pick} />
+            <ModelCanvas model={model} piece={piece} selection={selection} look={look} dims={modelDims ? units : null} onPick={pick} />
           </Suspense>
         </Guard>
       )}
@@ -43,35 +62,47 @@ export function ModelView() {
           </button>
         </Message>
       ) : (
-        <div className="absolute left-3 top-3 flex flex-wrap gap-1" role="group" aria-label="Look from">
-          {cams.map(([cam, label, tip]) => (
-            <button key={cam} title={tip} className={chip} onClick={() => setLook({ from: cam })}>
-              {label}
+        <div className="absolute left-3 right-3 top-3 flex flex-col items-start gap-1.5">
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Look from">
+            {cams.map(([cam, label, tip]) => (
+              <button key={cam} title={tip} className={chip} onClick={() => setLook({ from: cam })}>
+                {label}
+              </button>
+            ))}
+            <button
+              aria-pressed={modelDims}
+              title="Show sizes: of the whole piece, or of the part you pick"
+              className={"ml-1.5 " + (modelDims ? on : chip)}
+              onClick={() => ed.toggleModelDims()}
+            >
+              Sizes
             </button>
-          ))}
-          <button
-            aria-pressed={modelDims}
-            title="Show sizes: of the whole piece, or of the part you pick"
-            className={"ml-1.5 " + (modelDims ? chip.replace("bg-chrome ", "!border-ink !bg-ink text-chrome ") : chip)}
-            onClick={() => ed.toggleModelDims()}
-          >
-            Sizes
-          </button>
+          </div>
+          {pieces.length > 1 && (
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Piece">
+              {[null, ...pieces.map((p) => p.name)].map((name) => (
+                <button key={name ?? "*"} aria-pressed={piece === name} className={piece === name ? on : chip} onClick={() => show(name)}>
+                  {name === null ? "All" : name || "Unnamed piece"}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
-      {model && (count > 0 || model.issues.length > 0) && (
+      {model && (count > 0 || issues.length > 0) && (
         <div className="absolute bottom-3 left-3 flex max-h-[40%] max-w-[min(360px,calc(100%-24px))] flex-col gap-1 overflow-y-auto rounded-lg border border-line bg-chrome px-3 py-2 text-[13px]">
           <b className="font-semibold tabular-nums">
-            {count} {count === 1 ? "part" : "parts"} from {views} {views === 1 ? "view" : "views"}
+            {parts} {parts === 1 ? "part" : "parts"} from {views} {views === 1 ? "view" : "views"}
           </b>
-          {model.issues.map((i) => (
+          {issues.map((i) => (
             <button
-              key={i.text}
+              key={i.piece + i.text}
               title={i.ids.length ? "Select on the sheet" : undefined}
               disabled={!i.ids.length}
               onClick={() => ed.selectIds(i.ids)}
               className={"border-0 bg-transparent p-0 text-left enabled:cursor-pointer enabled:hover:underline " + (i.level === "warn" ? "text-accent" : "text-muted")}
             >
+              {piece === null && pieces.length > 1 && i.piece ? i.piece + ": " : ""}
               {i.text}
             </button>
           ))}

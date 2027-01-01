@@ -10,7 +10,7 @@ import type { EditorCore } from "./editor.ts";
 import { anchorOf, clamp, rectCorners } from "./geometry.ts";
 import type { Method } from "./protocol.ts";
 import { sliceOf } from "./model.ts";
-import type { BoardSide, Depth, DimPt, DimShape, NewShape, RectShape, Shape, SliceView } from "./types.ts";
+import type { BoardSide, Depth, DimPt, DimShape, NewShape, RectShape, Shape, SliceShape, SliceView } from "./types.ts";
 import { fmtLen, parseLen, toUnits, trimNum } from "./units.ts";
 import { makeBoard, normAng, rad } from "./geometry.ts";
 import { isView, VIEW_ORDER, VIEWS } from "./views.ts";
@@ -25,8 +25,8 @@ export type Command =
   | ({ op: "add_rect"; x?: Len; y?: Len; cx?: Len; cy?: Len; width: Len; height: Len; rotation?: number; name?: string; fill?: boolean; as?: string } & DepthIn)
   | { op: "add_board"; from: PointIn; to?: PointIn; length?: Len; angle?: number; width?: Len; side?: BoardSide; name?: string; as?: string }
   | { op: "add_line"; from: PointIn; to: PointIn; as?: string }
-  | ({ op: "add_circle"; cx: Len; cy: Len; r?: Len; diameter?: Len; as?: string } & DepthIn)
-  | { op: "add_slice"; view: SliceView; x: Len; y: Len; width: Len; height: Len; as?: string }
+  | ({ op: "add_circle"; cx: Len; cy: Len; r?: Len; diameter?: Len; name?: string; as?: string } & DepthIn)
+  | { op: "add_slice"; view: SliceView; x: Len; y: Len; width: Len; height: Len; name?: string; piece?: string; as?: string }
   | { op: "add_dimension"; a: DimEnd; b: DimEnd; mode?: DimShape["mode"]; offset?: Len; as?: string }
   | { op: "add_text"; x: Len; y: Len; text: string; size?: Len; as?: string }
   | ({ op: "update"; id?: string } & Record<string, unknown>)
@@ -57,7 +57,7 @@ function describe(core: EditorCore, s: Shape) {
     n = (v: number) => toUnits(v, u),
     L = (v: number) => fmtLen(v, u);
   const frame = sliceOf(s, core.doc.shapes),
-    slice = frame ? { slice: frame.view } : {};
+    slice = frame ? { slice: frame.view, slice_id: frame.id } : {};
   const into = (d: Depth) => ({
     ...(d.depth != null ? { depth: n(d.depth) } : {}),
     ...(d.setback != null ? { setback: n(d.setback) } : {}),
@@ -71,12 +71,14 @@ function describe(core: EditorCore, s: Shape) {
         id: s.id,
         type: "slice",
         view: s.view,
+        ...(s.name ? { name: s.name } : {}),
+        ...(s.piece ? { piece: s.piece } : {}),
         x: n(x),
         y: n(y),
         width: n(s.w),
         height: n(s.h),
         contains: core.withContents([s]).slice(1).map((c) => c.id),
-        reads: `${VIEWS[s.view].label} slice (${VIEWS[s.view].also}), a ${L(s.w)} × ${L(s.h)} frame with its bottom-left at (${L(x)}, ${L(y)})`,
+        reads: `${VIEWS[s.view].label} slice (${s.name || VIEWS[s.view].also})${s.piece ? ` of ${s.piece}` : ""}, a ${L(s.w)} × ${L(s.h)} frame with its bottom-left at (${L(x)}, ${L(y)})`,
       };
     }
     case "rect": {
@@ -113,7 +115,7 @@ function describe(core: EditorCore, s: Shape) {
       };
     }
     case "circle":
-      return { id: s.id, type: "circle", cx: n(s.cx), cy: n(s.cy), r: n(s.r), diameter: n(s.r * 2), ...slice, ...into(s), reads: `circle ⌀ ${L(s.r * 2)} centered at (${L(s.cx)}, ${L(s.cy)})` };
+      return { id: s.id, type: "circle", ...(s.name ? { name: s.name } : {}), cx: n(s.cx), cy: n(s.cy), r: n(s.r), diameter: n(s.r * 2), ...slice, ...into(s), reads: `circle ⌀ ${L(s.r * 2)} centered at (${L(s.cx)}, ${L(s.cy)})` };
     case "dim": {
       const g = core.dimGeom(s),
         end = (p: DimPt) => ({ x: n(p.x), y: n(p.y), ...(p.ref ? { shape: p.ref.id, anchor: p.ref.key } : {}) });
@@ -162,18 +164,22 @@ function drawingInfo(core: EditorCore) {
     cut_list: cutList(core),
   };
 }
-function modelInfo(core: EditorCore) {
+function modelInfo(core: EditorCore, piece?: string) {
   const m = core.model(),
     u = core.doc.units,
     n = (v: number) => toUnits(v, u);
+  if (piece != null && !m.pieces.some((p) => p.name === piece)) fail(`There is no piece called "${piece}". The pieces are ${m.pieces.map((p) => `"${p.name}"`).join(", ") || "none yet"}.`);
+  const mine = (q: { piece: string }) => piece == null || q.piece === piece,
+    several = m.pieces.length > 1;
   return {
     units: u,
     conventions:
-      "X runs west to east, Y south to north, Z up. The middle of the piece is X = 0, Y = 0 and its lowest part stands on Z = 0. " +
+      "X runs west to east, Y south to north, Z up. Positions are within each piece: its middle is X = 0, Y = 0 and its lowest part stands on Z = 0. " +
       "The south slice is the front. `guessed` parts are seen from one direction only: give them a depth, or draw them in another view.",
-    views: m.views,
-    issues: m.issues.map((i) => ({ level: i.level, text: i.text, ids: i.ids })),
-    solids: m.solids.map((s) => ({
+    pieces: m.pieces.map((p) => ({ name: p.name, views: p.views, slices: p.slices, parts: p.parts })),
+    issues: m.issues.filter(mine).map((i) => ({ ...(several && i.piece ? { piece: i.piece } : {}), level: i.level, text: i.text, ids: i.ids })),
+    solids: m.solids.filter(mine).map((s) => ({
+      ...(several ? { piece: s.piece } : {}),
       name: s.name || "Unnamed part",
       size: { x: n(s.size[0]), y: n(s.size[1]), z: n(s.size[2]) },
       at: { x: n(s.at[0]), y: n(s.at[1]), z: n(s.at[2]) },
@@ -226,6 +232,13 @@ function makeRunner(core: EditorCore) {
     }
     if (c.mirror === true) s.mirror = true;
     else if (c.mirror !== undefined) delete s.mirror;
+  };
+  /** Sets, or with "" clears, a name. */
+  const named = (s: { name?: string; piece?: string }, k: "name" | "piece", v: unknown) => {
+    if (v == null) return;
+    const t = String(v).trim().slice(0, 120);
+    if (t) s[k] = t;
+    else delete s[k];
   };
   const view = (v: unknown, at: string): SliceView => (isView(v) ? v : fail(`${at}: view must be one of ${VIEW_ORDER.join(", ")}.`));
   const point = (p: any, what: string) => {
@@ -297,7 +310,10 @@ function makeRunner(core: EditorCore) {
       case "add_slice": {
         const w = pos(c.width, at + " width"),
           h = pos(c.height, at + " height");
-        add({ t: "slice", cx: len(c.x, at + " x") + w / 2, cy: len(c.y, at + " y") + h / 2, w, h, view: view(c.view, at) }, c.as);
+        const s: Omit<SliceShape, "id"> = { t: "slice", cx: len(c.x, at + " x") + w / 2, cy: len(c.y, at + " y") + h / 2, w, h, view: view(c.view, at) };
+        named(s, "name", c.name);
+        named(s, "piece", c.piece);
+        add(s, c.as);
         return;
       }
       case "add_board": {
@@ -329,6 +345,7 @@ function makeRunner(core: EditorCore) {
         const r = c.r != null ? pos(c.r, at + " r") : pos(c.diameter, at + " diameter (or r)") / 2;
         const made = add({ t: "circle", cx: len(c.cx, at + " cx"), cy: len(c.cy, at + " cy"), r }, c.as);
         depthOf(made as Depth, c, at);
+        named(made as { name?: string }, "name", c.name);
         return;
       }
       case "add_dimension": {
@@ -414,6 +431,8 @@ function makeRunner(core: EditorCore) {
         const x = has("x") ? len(c.x, at + " x") : s.cx - s.w / 2,
           y = has("y") ? len(c.y, at + " y") : s.cy - s.h / 2;
         if (has("view")) s.view = view(c.view, at);
+        named(s, "name", c.name);
+        named(s, "piece", c.piece);
         if (has("width")) s.w = pos(c.width, at + " width");
         if (has("height")) s.h = pos(c.height, at + " height");
         s.cx = x + s.w / 2;
@@ -421,11 +440,7 @@ function makeRunner(core: EditorCore) {
         return;
       }
       case "rect": {
-        if (has("name")) {
-          const v = String(c.name).trim().slice(0, 120);
-          if (v) s.name = v;
-          else delete s.name;
-        }
+        named(s, "name", c.name);
         if (has("fill")) s.fill = !!c.fill;
         // size changes keep the bottom-left corner where it was, like typing in the properties panel
         if (has("width") || has("height")) {
@@ -468,6 +483,7 @@ function makeRunner(core: EditorCore) {
         return;
       }
       case "circle": {
+        named(s, "name", c.name);
         if (has("cx")) s.cx = len(c.cx, at + " cx");
         if (has("cy")) s.cy = len(c.cy, at + " cy");
         if (has("r")) s.r = pos(c.r, at + " r");
@@ -541,7 +557,7 @@ export async function handleRequest(core: EditorCore, method: Method, params: an
     case "get_drawing":
       return drawingInfo(core);
     case "get_model":
-      return modelInfo(core);
+      return modelInfo(core, (params as { piece?: string } | undefined)?.piece);
     case "get_selection":
       return selectionInfo(core);
     case "run":

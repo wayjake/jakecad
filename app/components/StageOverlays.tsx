@@ -91,7 +91,8 @@ export function BoardOptions() {
 
 export function SliceOptions() {
   const ed = useEditor();
-  const { sliceView } = useUI();
+  const { sliceView, slicePiece, pieces } = useUI();
+  const all = pieces.includes(slicePiece) ? pieces : [...pieces, slicePiece];
   return (
     <div className={opts}>
       <span className="text-muted">Shows the piece from</span>
@@ -102,6 +103,23 @@ export function SliceOptions() {
           </button>
         ))}
       </div>
+      {pieces.length > 0 && (
+        <>
+          <span className="text-muted">of</span>
+          <div className="flex flex-wrap gap-1">
+            {all.map((p) => (
+              <button key={p} aria-pressed={slicePiece === p} className={chip(slicePiece === p)} onClick={() => ed.setSlicePiece(p)}>
+                {p || "This piece"}
+              </button>
+            ))}
+            {pieces.includes(slicePiece) && (
+              <button className={chip(false)} title="Start another build on the same sheet. Name it in the panel once its first slice is drawn." onClick={() => ed.setSlicePiece()}>
+                New piece
+              </button>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }
