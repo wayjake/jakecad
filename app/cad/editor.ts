@@ -12,7 +12,7 @@
 import * as G from "./geometry.ts";
 import { clamp, clone, deg, dist, EPS, rad, uid, type Anchor, type EdgeSrc } from "./geometry.ts";
 import { bare as bareU, fmtAng, fmtField as fmtFieldU, fmtLen as fmtLenU, GRID_IN, GRID_MM, MM, parseLen, trimNum } from "./units.ts";
-import { buildModel, sliceOf, type Model } from "./model.ts";
+import { buildModel, pieceOf, sliceOf, type Model } from "./model.ts";
 import type { BoardSide, Doc, Layout, NewShape, Pt, RectShape, Shape, SliceShape, SliceView, Tool, Units } from "./types.ts";
 import { freeView, isView, VIEW_ORDER, VIEWS } from "./views.ts";
 
@@ -70,6 +70,9 @@ export type UIState = {
   layout: Layout;
   /** The orientation the next slice will get. */
   sliceView: SliceView;
+  /** The piece it will belong to, and the pieces there are. */
+  slicePiece: string;
+  pieces: string[];
   selection: string[];
   /** Null while the 3D view is closed. Keeps its identity until the model really changes. */
   model: Model | null;
@@ -112,7 +115,8 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     hoverEdge: EdgeSrc | null = null,
     editing: { id: string | null; x: number; y: number; size: number } | null = null;
   let spaceDown = false;
-  let sliceView: SliceView = "south";
+  let sliceView: SliceView = "south",
+    slicePiece = "";
   const mouse = { sx: 0, sy: 0, wx: 0, wy: 0, inside: false };
   const pointers = new Map<number, { sx: number; sy: number }>();
   const hist = { past: [] as string[], future: [] as string[] };
@@ -691,26 +695,32 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       ctx.arc(c.x, c.y, Math.max(s.r * cam.z, 0.5), 0, Math.PI * 2);
     }
   }
-  const sliceLabel = (v: SliceView) => [VIEWS[v].label.toUpperCase(), VIEWS[v].also];
+  type SliceLook = Pick<SliceShape, "cx" | "cy" | "w" | "h" | "view" | "name" | "piece">;
+  const sliceLabel = (s: SliceLook) => [VIEWS[s.view].label.toUpperCase(), (s.name || VIEWS[s.view].also) + (s.piece ? "  ·  " + s.piece : "")];
   /** Where a slice's name tab sits, in canvas pixels: on top of the frame, at its left end. */
-  function sliceTab(s: Pick<SliceShape, "cx" | "cy" | "w" | "h" | "view">) {
+  function sliceTab(s: SliceLook) {
     const a = w2s({ x: s.cx - s.w / 2, y: s.cy + s.h / 2 }),
-      [name, also] = sliceLabel(s.view);
+      [name, also] = sliceLabel(s);
     ctx.font = "600 " + 13 * UI + "px " + C.fontDisplay;
     const w1 = ctx.measureText(name).width;
     ctx.font = "500 " + 11.5 * UI + "px " + C.fontBody;
     const w2 = ctx.measureText(also).width;
-    return { x: a.x, y: a.y - 20 * UI, w: w1 + w2 + 21 * UI, h: 20 * UI, w1 };
+    // zoomed out, a tab never runs past its own frame: first the detail goes, then the tab
+    const room = s.w * cam.z,
+      full = w1 + w2 + 21 * UI,
+      brief = w1 + 14 * UI;
+    return { x: a.x, y: a.y - 20 * UI, w: full <= room ? full : brief <= room ? brief : 0, h: 20 * UI, w1, full: full <= room };
   }
-  function drawSlice(s: Pick<SliceShape, "cx" | "cy" | "w" | "h" | "view">, color = C.muted) {
+  function drawSlice(s: SliceLook, color = C.muted) {
     const a = w2s({ x: s.cx - s.w / 2, y: s.cy + s.h / 2 }),
       t = sliceTab(s),
-      [name, also] = sliceLabel(s.view);
+      [name, also] = sliceLabel(s);
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.2 * UI;
     ctx.setLineDash([7 * UI, 4 * UI]);
     ctx.strokeRect(a.x, a.y, s.w * cam.z, s.h * cam.z);
     ctx.setLineDash([]);
+    if (!t.w) return;
     ctx.fillStyle = color;
     ctx.fillRect(t.x - 0.6 * UI, t.y, t.w, t.h);
     ctx.fillStyle = C.paper;
@@ -718,6 +728,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     ctx.textBaseline = "middle";
     ctx.font = "600 " + 13 * UI + "px " + C.fontDisplay;
     ctx.fillText(name, t.x + 7 * UI, t.y + 10.5 * UI);
+    if (!t.full) return;
     ctx.font = "500 " + 11.5 * UI + "px " + C.fontBody;
     ctx.fillText(also, t.x + 13 * UI + t.w1, t.y + 10.5 * UI);
   }
@@ -1084,7 +1095,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
         case "slice": {
           const w = Math.abs(p.x - op.p0.x),
             h = Math.abs(p.y - op.p0.y);
-          drawSlice({ cx: (op.p0.x + p.x) / 2, cy: (op.p0.y + p.y) / 2, w, h, view: sliceView }, C.accent);
+          drawSlice({ cx: (op.p0.x + p.x) / 2, cy: (op.p0.y + p.y) / 2, w, h, view: sliceView, piece: slicePiece }, C.accent);
           hud = fmtLen(w) + " × " + fmtLen(h);
           break;
         }
@@ -1298,16 +1309,31 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     doc.shapes.push(made as unknown as Shape);
     return made;
   }
+  /** The pieces the slices belong to, in order; "" is the one without a name. */
+  const pieces = () => [...new Set(doc.shapes.flatMap((s) => (s.t === "slice" ? [pieceOf(s)] : [])))];
   function cloneShapes(list: Shape[], dx: number, dy: number): Shape[] {
     const used = new Set(doc.shapes.map((s) => s.id)),
       map = new Map<string, string>();
     const views = doc.shapes.slice();
+    // one slice copied is the start of another view; several are another build, with the same views
+    const whole = list.filter((s) => s.t === "slice").length > 1,
+      taken = new Set(pieces()),
+      copyOf = new Map<string, string>();
+    const another = (piece = "") => {
+      if (!copyOf.has(piece)) {
+        let n = 2;
+        while (taken.has(`${piece || "Piece"} ${n}`)) n++;
+        copyOf.set(piece, `${piece || "Piece"} ${n}`);
+        taken.add(copyOf.get(piece)!);
+      }
+      return copyOf.get(piece)!;
+    };
     const out = list.map((s) => {
       const c = clone(s);
       c.id = freshId(used);
       if (c.t === "slice") {
-        // a copied view is the start of another one
-        c.view = freeView(views, c.view);
+        if (whole) c.piece = another(c.piece);
+        else c.view = freeView(views, c.piece, c.view);
         views.push(c);
       }
       map.set(s.id, c.id);
@@ -1361,12 +1387,19 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     sel = new Set();
     afterChange();
   }
+  /** Where a copy goes: a step away, or for a whole build clear of the sheet, so its views don't land in the others' slices. */
+  function besides(list: Shape[], off: number): [number, number] {
+    const b = docBounds(list),
+      all = docBounds(doc.shapes);
+    if (!b || !all || list.filter((s) => s.t === "slice").length < 2) return [off, -off];
+    return [Math.max(all.x1, b.x1) - b.x0 + (b.x1 - b.x0) * 0.15, 0];
+  }
   function duplicateSel() {
     const list = withContents(selList());
     if (!list.length) return;
     pushUndo();
     const off = gridSteps().minor * 4,
-      copies = cloneShapes(list, off, -off);
+      copies = cloneShapes(list, ...besides(list, off));
     doc.shapes.push(...copies);
     sel = new Set(copies.map((c) => c.id));
     afterChange();
@@ -1384,7 +1417,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     if (!clipboard) return;
     pushUndo();
     const off = gridSteps().minor * 4 * ++pasteN,
-      copies = cloneShapes(clipboard, off, -off);
+      copies = cloneShapes(clipboard, ...besides(clipboard, off));
     doc.shapes.push(...copies);
     sel = new Set(copies.map((c) => c.id));
     setTool("select");
@@ -1409,7 +1442,12 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     hoverHandle = null;
     hoverEdge = null;
     if (t === "offset") renderOffsetOpts();
-    if (t === "slice") sliceView = freeView(doc.shapes);
+    if (t === "slice") {
+      // carry on with the piece in hand: the selected slice's, or the last one drawn
+      const last = selList().findLast((s) => s.t === "slice") || doc.shapes.findLast((s) => s.t === "slice");
+      slicePiece = (last?.t === "slice" && last.piece) || "";
+      sliceView = freeView(doc.shapes, slicePiece);
+    }
     updateHint();
     updateCursor();
     requestDraw();
@@ -1522,8 +1560,8 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
           return;
         }
         pushUndo();
-        made = addShape({ t: "slice", cx: (o.p0.x + pt.x) / 2, cy: (o.p0.y + pt.y) / 2, w, h: hgt, view: sliceView });
-        sliceView = freeView(doc.shapes);
+        made = addShape({ t: "slice", cx: (o.p0.x + pt.x) / 2, cy: (o.p0.y + pt.y) / 2, w, h: hgt, view: sliceView, ...(slicePiece ? { piece: slicePiece } : {}) });
+        sliceView = freeView(doc.shapes, slicePiece);
         op = null;
         break;
       }
@@ -2484,6 +2522,13 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     else if (v < min) return false;
     else s[key] = v;
   };
+  const textOr = (k: "name" | "piece", label: string, tip?: string): FieldDef => ({
+    k, label, tip, type: "text", wide: true, get: (s) => s[k] || "",
+    set: (s, v) => {
+      if (v) s[k] = v;
+      else delete s[k];
+    },
+  });
   const inSlice = (s: Shape) => !!sliceOf(s, doc.shapes);
   const DEPTH: FieldDef[] = [
     {
@@ -2508,23 +2553,15 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
         k: "view", label: "Shows the piece from", type: "choice", wide: true, get: (s) => s.view, set: (s, v) => (isView(v) ? void (s.view = v) : false),
         options: VIEW_ORDER.map((v) => ({ value: v, label: VIEWS[v].label + " (" + VIEWS[v].also + ")" })),
       },
+      textOr("name", "Name", "What this view is for, such as Frame plan. A piece can have several views from the same side."),
+      textOr("piece", "Piece", "Which build this view belongs to, when the sheet holds more than one. Slices with the same piece name make one 3D model."),
       { k: "w", label: "Width", type: "len", get: (s) => s.w, set: (s, v) => (v > 0 ? keepCorner(s, () => void (s.w = v)) : false) },
       { k: "h", label: "Height", type: "len", get: (s) => s.h, set: (s, v) => (v > 0 ? keepCorner(s, () => void (s.h = v)) : false) },
       { k: "x", label: "Left edge (X)", type: "len", get: (s) => bbox(s).x0, set: (s, v) => carry(s, v - bbox(s).x0, 0) },
       { k: "y", label: "Bottom edge (Y)", type: "len", get: (s) => bbox(s).y0, set: (s, v) => carry(s, 0, v - bbox(s).y0) },
     ],
     rect: [
-      {
-        k: "name",
-        label: "Name",
-        type: "text",
-        wide: true,
-        get: (s) => s.name || "",
-        set: (s, v) => {
-          if (v) s.name = v;
-          else delete s.name;
-        },
-      },
+      textOr("name", "Name"),
       { k: "w", label: "Width", type: "len", get: (s) => s.w, set: (s, v) => (v > 0 ? keepCorner(s, () => void (s.w = v)) : false) },
       { k: "h", label: "Height", type: "len", get: (s) => s.h, set: (s, v) => (v > 0 ? keepCorner(s, () => void (s.h = v)) : false) },
       posX,
@@ -2571,6 +2608,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       { k: "cx", label: "Center X", type: "len", get: (s) => s.cx, set: (s, v) => void (s.cx = v) },
       { k: "cy", label: "Center Y", type: "len", get: (s) => s.cy, set: (s, v) => void (s.cy = v) },
       ...DEPTH,
+      { ...textOr("name", "Name"), show: (s) => inSlice(s) },
     ],
     dim: [
       { k: "val", label: "Measures", type: "ro", get: (s) => fmtLen(dimGeom(s).value) },
@@ -2952,6 +2990,8 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       activity,
       layout: prefs.layout,
       sliceView,
+      slicePiece,
+      pieces: pieces(),
       selection: [...sel],
       model: prefs.layout === "sheet" ? null : modelView(),
       modelDims: prefs.modelDims,
@@ -3220,6 +3260,20 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     },
     setSliceView(v: SliceView) {
       sliceView = v;
+      emit();
+      canvas.focus();
+      requestDraw();
+    },
+    /** Which piece the next slice belongs to. Without a name: start another. */
+    setSlicePiece(name?: string) {
+      if (name == null) {
+        const used = new Set(pieces());
+        let n = used.size + 1;
+        while (used.has("Piece " + n)) n++;
+        name = "Piece " + n;
+      }
+      slicePiece = name;
+      sliceView = freeView(doc.shapes, slicePiece);
       emit();
       canvas.focus();
       requestDraw();

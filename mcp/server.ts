@@ -198,6 +198,7 @@ const commands = {
     cy: Len,
     r: Len.optional(),
     diameter: Len.optional().describe("Instead of r."),
+    name: z.string().optional().describe('For a round part, e.g. "Caster".'),
     ...DepthFields,
     as: As,
   }),
@@ -208,6 +209,8 @@ const commands = {
     y: Len.describe("Bottom edge of the frame."),
     width: Len,
     height: Len,
+    name: z.string().optional().describe('What the view is for, e.g. "Frame plan". A piece can have several slices from the same side: a plan of the top and one of the frame, a section, a detail.'),
+    piece: z.string().optional().describe("Which build it belongs to, when the sheet holds more than one. Slices with the same piece name make one 3D model."),
     as: As,
   }),
   add_dimension: z.object({
@@ -229,7 +232,8 @@ const commands = {
   update: z.object({
     op: z.literal("update"),
     id: Id.optional().describe("Leave out to change the one shape selected in the browser."),
-    name: z.string().optional().describe("rect"),
+    name: z.string().optional().describe("rect, circle, slice"),
+    piece: z.string().optional().describe("slice"),
     width: Len.optional().describe("rect; keeps the bottom-left corner"),
     height: Len.optional().describe("rect; keeps the bottom-left corner"),
     x: Len.optional().describe("rect: left edge; text: x"),
@@ -285,7 +289,7 @@ const server = new McpServer(
       "JakeCAD is a 2D drafting app for woodworking plans, open in the user's browser. These tools act on that live drawing: changes appear on screen at once, " +
       "and get_selection tells you what the user has clicked. Read get_drawing first for units and ids. Build several parts in one `build` call; " +
       "use render_drawing to look at the result. " +
-      "For 3D, draw each view of the piece apart on the sheet and frame each with add_slice; a part needs the same name and matching size in two views to be placed. Check with get_model. The user can undo anything you do with Ctrl/⌘ Z.",
+      "For 3D, draw each view of the piece apart on the sheet and frame each with add_slice; a part needs the same name and matching size in two views to be placed. Views are lined up by the parts they share, so a view can show just some of the piece. A closed outline of lines with a label inside is a part too, e.g. a notched shelf. Check with get_model. The user can undo anything you do with Ctrl/⌘ Z.",
   },
 );
 
@@ -311,10 +315,10 @@ server.registerTool(
     title: "Get the 3D model",
     description:
       "The solid parts worked out from the slices: each part's size and position in X, Y, Z, the shapes it came from, and what is missing or doesn't agree between views. Use it after drawing slices to check the piece fits together.",
-    inputSchema: {},
+    inputSchema: { piece: z.string().optional().describe("Only this piece, when the sheet holds several.") },
     annotations: { readOnlyHint: true },
   },
-  guard(async () => ok(await request("get_model"))),
+  guard(async ({ piece }) => ok(await request("get_model", { piece }))),
 );
 
 server.registerTool(
@@ -355,7 +359,7 @@ const single: Record<keyof typeof commands, { title: string; description: string
   add_circle: { title: "Add a circle", description: "Add a circle, e.g. a hole, dowel or caster." },
   add_slice: {
     title: "Add a slice",
-    description: "Frame one view of the piece (front, side, top…). Parts inside it become that view; slices together make the 3D model, see get_model.",
+    description: "Frame one view of a piece (front, side, top…). Parts inside it become that view; the slices of a piece together make the 3D model, see get_model.",
   },
   add_dimension: { title: "Add a dimension", description: "Add a dimension that stays on the drawing. Anchor its ends to shapes so it updates when they change." },
   add_text: { title: "Add a label", description: "Add a text label." },

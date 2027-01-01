@@ -3,7 +3,7 @@
  * on demand, so the sheet doesn't pay for three.js. It renders only when something changed.
  */
 import { Canvas, extend, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Model, Solid } from "~/cad/model";
@@ -30,11 +30,14 @@ function solidGeometry(s: Solid) {
   g.applyMatrix4(new THREE.Matrix4().makeBasis(unit(def.u), unit(def.v), unit(def.n)));
   return g;
 }
-/** The whole piece's bounds, in scene axes. */
-function boundsOf(solids: Solid[]) {
+/** How far east each piece stands. */
+type Stand = (piece: string) => number;
+/** The bounds of some solids, in scene axes. */
+function boundsOf(solids: Solid[], stand: Stand) {
   const box = new THREE.Box3();
   for (const s of solids) {
     const at = new THREE.Vector3(...s.at);
+    at.x += stand(s.piece);
     box.expandByPoint(toScene(at)).expandByPoint(toScene(at.clone().add(new THREE.Vector3(...s.size))));
   }
   return box;
@@ -62,32 +65,35 @@ const mix = (a: string, b: string, t: number) => new THREE.Color(a).lerp(new THR
 /* ================= the scene ================= */
 type PickFn = (ids: string[], add: boolean) => void;
 
-type Props = { model: Model; selection: string[]; look: Look; /** Show dimensions, in these units. */ dims: Units | null; onPick: PickFn };
+type Props = { model: Model; /** Show one piece; null stands them all in a row. */ piece: string | null; selection: string[]; look: Look; /** Show dimensions, in these units. */ dims: Units | null; onPick: PickFn };
 
-export default function ModelCanvas({ model, selection, look, dims, onPick }: Props) {
+export default function ModelCanvas({ model, piece, selection, look, dims, onPick }: Props) {
   const colors = useColors();
-  const box = useMemo(() => boundsOf(model.solids), [model]);
+  const solids = useMemo(() => (piece === null ? model.solids : model.solids.filter((s) => s.piece === piece)), [model, piece]);
+  const stand = useCallback<Stand>((name) => (piece === null && model.pieces.find((p) => p.name === name)?.dx) || 0, [model, piece]);
+  const box = useMemo(() => boundsOf(solids, stand), [solids, stand]);
   const [hover, setHover] = useState<string | null>(null);
-  const hovered = model.solids.find((s) => s.key === hover);
+  const hovered = solids.find((s) => s.key === hover);
 
   // Legs share shapes: one drawn leg stands for two. A solid whose every shape is selected was picked itself;
   // otherwise light up everything the selected shape stands for.
   const lit = useMemo(() => {
     const sel = new Set(selection),
-      whole = model.solids.filter((s) => s.ids.every((id) => sel.has(id))),
+      whole = solids.filter((s) => s.ids.every((id) => sel.has(id))),
       covered = new Set(whole.flatMap((s) => s.ids));
-    return new Set(model.solids.filter((s) => whole.includes(s) || s.ids.some((id) => sel.has(id) && !covered.has(id))));
-  }, [model, selection]);
+    return new Set(solids.filter((s) => whole.includes(s) || s.ids.some((id) => sel.has(id) && !covered.has(id))));
+  }, [solids, selection]);
 
   // the picked part's own size; for a mixed pick, the size around all of it; with nothing picked, the whole piece
   const measured = useMemo(() => {
-    if (!dims || !model.solids.length) return null;
+    if (!dims || !solids.length) return null;
     const [first, ...rest] = lit;
-    if (!first) return sizedBox(box, dims);
-    const one = sizedSolid(first, dims),
+    // a row of pieces has no size worth showing
+    if (!first) return piece === null && model.pieces.length > 1 ? null : sizedBox(box, dims);
+    const one = sizedSolid(first, dims, stand(first.piece)),
       read = (m: typeof one) => m.sides.map((s) => s.label).join();
-    return rest.every((s) => read(sizedSolid(s, dims)) === read(one)) ? one : sizedBox(boundsOf([...lit]), dims);
-  }, [model, box, lit, dims]);
+    return rest.every((s) => read(sizedSolid(s, dims)) === read(one)) ? one : sizedBox(boundsOf([...lit], stand), dims);
+  }, [model, piece, solids, stand, box, lit, dims]);
   const size = box.getSize(new THREE.Vector3()),
     span = Math.max(size.x, size.y, size.z);
 
@@ -98,18 +104,28 @@ export default function ModelCanvas({ model, selection, look, dims, onPick }: Pr
         <Headlight />
         <Rig box={box} look={look} />
         <group rotation-x={-Math.PI / 2}>
-          {model.solids.map((s) => (
-            <Part key={s.key} solid={s} colors={colors} on={lit.has(s)} hot={s === hovered} onPick={onPick} onHover={setHover} />
+          {solids.map((s) => (
+            <Part key={s.key} solid={s} x={stand(s.piece)} colors={colors} on={lit.has(s)} hot={s === hovered} onPick={onPick} onHover={setHover} />
           ))}
         </group>
         {measured && <Dims of={measured} gap={span * (lit.size ? 0.05 : 0.08)} short={span * 0.13} color={colors.dim} />}
+        {piece === null &&
+          model.pieces.length > 1 &&
+          model.pieces.map((p) => {
+            const own = boundsOf(solids.filter((s) => s.piece === p.name), stand);
+            return (
+              !own.isEmpty() && (
+                <Plate key={p.name} text={p.name || "Unnamed piece"} color={colors.ink} position={[(own.min.x + own.max.x) / 2, own.min.y, own.max.z + span * 0.04]} />
+              )
+            );
+          })}
         {!box.isEmpty() && <Ground box={box} colors={colors} />}
       </Canvas>
     </div>
   );
 }
 
-function Part({ solid, colors, on, hot, onPick, onHover }: { solid: Solid; colors: Colors; on: boolean; hot: boolean; onPick: PickFn; onHover: (set: (now: string | null) => string | null) => void }) {
+function Part({ solid, x, colors, on, hot, onPick, onHover }: { solid: Solid; x: number; colors: Colors; on: boolean; hot: boolean; onPick: PickFn; onHover: (set: (now: string | null) => string | null) => void }) {
   const geo = useMemo(() => solidGeometry(solid), [solid]);
   const edges = useMemo(() => new THREE.EdgesGeometry(geo, 25), [geo]);
   // fiber disposes what it creates from JSX; these two are ours
@@ -123,6 +139,7 @@ function Part({ solid, colors, on, hot, onPick, onHover }: { solid: Solid; color
   return (
     <mesh
       geometry={geo}
+      position-x={x}
       // stopPropagation: only the nearest part under the pointer counts
       onClick={(e: ThreeEvent<MouseEvent>) => {
         e.stopPropagation();
@@ -224,6 +241,33 @@ function Ground({ box, colors }: { box: THREE.Box3; colors: Colors }) {
         <Letter key={v} text={VIEWS[v].short} color={colors.muted} size={span * 0.09} position={toScene(unit(VIEWS[v].n)).multiplyScalar((n * cell) / 2 + span * 0.06)} />
       ))}
     </group>
+  );
+}
+
+/** A name that keeps its size on screen however far the camera is. */
+function Plate({ text, color, position }: { text: string; color: string; position: [number, number, number] }) {
+  const height = useThree((s) => s.size.height);
+  const { map, wide } = useMemo(() => {
+    const font = "600 42px " + getComputedStyle(document.documentElement).getPropertyValue("--font-display");
+    const c = document.createElement("canvas"),
+      g = c.getContext("2d")!;
+    g.font = font;
+    c.width = Math.ceil(g.measureText(text).width) + 8;
+    c.height = 54;
+    g.font = font; // resizing a canvas resets it
+    g.textBaseline = "middle";
+    g.fillStyle = color;
+    g.fillText(text, 4, 29);
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    return { map, wide: c.width / c.height };
+  }, [text, color]);
+  useEffect(() => () => map.dispose(), [map]);
+  const tall = (2 * Math.tan((FOV * Math.PI) / 360) * 18) / height; // 18 px
+  return (
+    <sprite position={position} scale={[tall * wide, tall, 1]} renderOrder={5} raycast={() => null}>
+      <spriteMaterial map={map} transparent depthTest={false} depthWrite={false} sizeAttenuation={false} />
+    </sprite>
   );
 }
 

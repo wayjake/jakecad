@@ -22,17 +22,24 @@ export function sizedBox(box: THREE.Box3, units: Units): Sized {
   return { center: box.getCenter(new THREE.Vector3()), sides: [side(1, 0, 0, size.x), side(0, 1, 0, size.y), side(0, 0, 1, size.z)] };
 }
 
-/** A solid measured along its own edges rather than the world's. */
-export function sizedSolid(s: Solid, units: Units): Sized {
+/** A solid measured along its own edges rather than the world's; `dx` is where its piece stands. */
+export function sizedSolid(s: Solid, units: Units, dx = 0): Sized {
   const def = VIEWS[s.view],
     u = toScene(unit(def.u)),
     v = toScene(unit(def.v)),
     n = toScene(unit(def.n));
-  const place = (x: number, y: number) => u.clone().multiplyScalar(x).addScaledVector(v, y).addScaledVector(n, (s.n0 + s.n1) / 2);
+  const place = (x: number, y: number) => u.clone().multiplyScalar(x).addScaledVector(v, y).addScaledVector(n, (s.n0 + s.n1) / 2).add(new THREE.Vector3(dx, 0, 0));
   const depth: Side = { dir: n, half: (s.n1 - s.n0) / 2, label: fmtLen(s.n1 - s.n0, units) };
   if (s.round) {
     const { x, y, r } = s.round;
     return { center: place(x, y), sides: [{ dir: u, half: r, label: "⌀ " + fmtLen(r * 2, units) }, { dir: v, half: r, label: null }, depth] };
+  }
+  if (s.poly) {
+    // a notched outline is measured by the board it is cut from
+    const range = (k: "x" | "y") => [Math.min(...s.outline.map((p) => p[k])), Math.max(...s.outline.map((p) => p[k]))];
+    const [x0, x1] = range("x"),
+      [y0, y1] = range("y");
+    return { center: place((x0 + x1) / 2, (y0 + y1) / 2), sides: [{ dir: u, half: (x1 - x0) / 2, label: fmtLen(x1 - x0, units) }, { dir: v, half: (y1 - y0) / 2, label: fmtLen(y1 - y0, units) }, depth] };
   }
   const [a, b, c, d] = s.outline;
   const edge = (p: typeof a, q: typeof a): Side => {
