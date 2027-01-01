@@ -24,7 +24,8 @@ browser tab (owns the drawing)  ⇄  hub (Vite plugin, /__cad)  ⇄  MCP server 
 
 - `app/cad/editor.ts`: the drafting engine, ported nearly verbatim from the artifact. Framework-free; draws to the canvas and keeps the fast-changing state (camera, pointer, gesture). React reads it through `getUI()` (cached snapshot, `subscribe`) and `getReadout()` (pointer readout, its own channel so mouse moves don't re-render the chrome). Chrome-facing functions in the original (`renderInspector`, `updateHint`, …) are now `emit()`.
 - `app/cad/geometry.ts`, `units.ts`, `types.ts`: pure model code. Lengths are stored in inches, Y up.
-- `app/cad/commands.ts`: what the MCP can do (`get_drawing`, `get_selection`, `run` batches, undo/redo, select, view, render).
+- `app/cad/views.ts`, `app/cad/model.ts`, `app/components/ModelCanvas.tsx`: slices and 3D. A `slice` shape frames one view of the piece (top, bottom, N/E/S/W; south is the front). `buildModel()` is pure: it lines the views up by their parts' outer bounds and pairs parts by name and matching size into solids; a part seen from one direction only uses its `depth`/`setback`/`mirror` or is marked `guessed`. `ModelCanvas.tsx` draws the solids with React Three Fiber (dimension labels in `ModelDims.tsx`) and is loaded only when the 3D view opens.
+- `app/cad/commands.ts`: what the MCP can do (`get_drawing`, `get_selection`, `get_model`, `run` batches, undo/redo, select, view, render).
 - `app/cad/link.ts`: the browser's WebSocket client.
 - `app/components/*`: the chrome (header, tool rail, inspector, overlays, status bar). Canvas colors come from the `@theme` tokens in `app/app.css`; keep them literal hex because `readColors()` parses them.
 - `mcp/server.ts`: the MCP tools. `build` takes a list of commands; the single-shape tools (`add_rect`, `update_shape`, …) are generated from the same zod schemas.

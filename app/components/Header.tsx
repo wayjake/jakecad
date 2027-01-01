@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import type { Layout } from "~/cad/types";
 import { Icon, icons } from "./icons";
 import { useEditor, useUI } from "./editor-context";
 
 const GRID_IN: [string, string][] = [["auto", "Auto"], ["1", "1″"], ["0.5", "1/2″"], ["0.25", "1/4″"], ["0.125", "1/8″"], ["0.0625", "1/16″"], ["off", "Off"]];
 const GRID_MM: [string, string][] = [["auto", "Auto"], ["10", "10 mm"], ["5", "5 mm"], ["1", "1 mm"], ["0.5", "0.5 mm"], ["off", "Off"]];
+
+const LAYOUTS: [Layout, string, string][] = [
+  ["sheet", "Sheet", "The drawing alone"],
+  ["split", "Split", "The drawing with the 3D model beside it"],
+  ["model", "3D", "The 3D model alone"],
+];
 
 const sep = <span className="mx-[3px] h-[22px] w-px flex-none bg-line" />;
 const toggle = (on: boolean) =>
@@ -97,6 +104,20 @@ export function Header() {
           <span className="max-[900px]:hidden">Size labels</span>
           <span className="min-[901px]:hidden">Sizes</span>
         </button>
+        {sep}
+        <div className="inline-flex overflow-hidden rounded-md border border-line" role="group" aria-label="Layout">
+          {LAYOUTS.map(([l, label, tip]) => (
+            <button
+              key={l}
+              aria-pressed={ui.layout === l}
+              title={tip + " (3 switches)"}
+              onClick={() => ed.setLayout(l)}
+              className={"h-7 cursor-pointer border-0 px-2.5 font-medium " + (ui.layout === l ? "bg-ink text-chrome" : "bg-transparent")}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         {sep}
         <FileMenu />
         <button

@@ -12,7 +12,9 @@
 import * as G from "./geometry.ts";
 import { clamp, clone, deg, dist, EPS, rad, uid, type Anchor, type EdgeSrc } from "./geometry.ts";
 import { bare as bareU, fmtAng, fmtField as fmtFieldU, fmtLen as fmtLenU, GRID_IN, GRID_MM, MM, parseLen, trimNum } from "./units.ts";
-import type { BoardSide, Doc, NewShape, Pt, RectShape, Shape, Tool, Units } from "./types.ts";
+import { buildModel, sliceOf, type Model } from "./model.ts";
+import type { BoardSide, Doc, Layout, NewShape, Pt, RectShape, Shape, SliceShape, SliceView, Tool, Units } from "./types.ts";
+import { freeView, isView, VIEW_ORDER, VIEWS } from "./views.ts";
 
 const LS_DOC = "jakecad:doc:v1";
 const LS_PREFS = "jakecad:prefs:v1";
@@ -28,10 +30,13 @@ const FLASH_MS = 1600;
 export type FieldView = {
   k: string;
   label: string;
-  type: "len" | "ang" | "text" | "bool" | "ro";
+  type: "len" | "ang" | "text" | "bool" | "ro" | "choice";
   wide: boolean;
   value: string | boolean;
   unit?: string;
+  placeholder?: string;
+  tip?: string;
+  options?: { value: string; label: string }[];
 };
 export type InspectorView =
   | { mode: "none" }
@@ -62,9 +67,19 @@ export type UIState = {
   toast: { id: number; msg: string; actions: string[] } | null;
   link: LinkState;
   activity: string | null;
+  layout: Layout;
+  /** The orientation the next slice will get. */
+  sliceView: SliceView;
+  selection: string[];
+  /** Null while the 3D view is closed. Keeps its identity until the model really changes. */
+  model: Model | null;
+  /** Dimension labels in the 3D view. */
+  modelDims: boolean;
 };
 
 type Prefs = {
+  modelDims: boolean;
+  layout: Layout;
   stepIn: number | "auto" | "off";
   stepMm: number | "auto" | "off";
   objSnap: boolean;
@@ -84,7 +99,7 @@ export type Editor = ReturnType<typeof createEditor>;
 export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, textInput: HTMLInputElement) {
   /* ================= state ================= */
   let doc: Doc = { name: "Untitled drawing", units: "in", shapes: [], example: false };
-  const prefs: Prefs = { stepIn: "auto", stepMm: "auto", objSnap: true, sizes: false, boardW: 1.5, boardSide: "left", inspector: null, offsetDist: 0 };
+  const prefs: Prefs = { modelDims: true, layout: "sheet", stepIn: "auto", stepMm: "auto", objSnap: true, sizes: false, boardW: 1.5, boardSide: "left", inspector: null, offsetDist: 0 };
   const cam = { x: 36, y: 18, z: 8 }; // world point at the canvas center, pixels per inch
   let tool: Tool = "select";
   let sel = new Set<string>();
@@ -97,6 +112,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     hoverEdge: EdgeSrc | null = null,
     editing: { id: string | null; x: number; y: number; size: number } | null = null;
   let spaceDown = false;
+  let sliceView: SliceView = "south";
   const mouse = { sx: 0, sy: 0, wx: 0, wy: 0, inside: false };
   const pointers = new Map<number, { sx: number; sy: number }>();
   const hist = { past: [] as string[], future: [] as string[] };
@@ -154,6 +170,17 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   const fmtLen = (v: number) => fmtLenU(v, doc.units);
   const fmtField = (v: number) => fmtFieldU(v, doc.units);
   const selList = () => [...sel].map(byId).filter(Boolean) as Shape[];
+  /** The list, then whatever is drawn inside any slice in it: a slice moves and copies with its contents. */
+  function withContents(list: Shape[]): Shape[] {
+    const frames = new Set(list.filter((s) => s.t === "slice").map((s) => s.id));
+    if (!frames.size) return list;
+    const out = new Set(list);
+    for (const s of doc.shapes) {
+      const f = sliceOf(s, doc.shapes);
+      if (f && frames.has(f.id)) out.add(s);
+    }
+    return [...out];
+  }
 
   function gridSteps() {
     const t = doc.units === "mm" ? GRID_MM : GRID_IN;
@@ -233,15 +260,24 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
         const b = bbox(s as Shape);
         return p.x >= b.x0 - tol && p.x <= b.x1 + tol && p.y >= b.y0 - tol && p.y <= b.y1 + tol;
       }
+      case "slice": {
+        // the frame and its name tab, never the inside
+        const dx = Math.abs(p.x - s.cx) - s.w / 2,
+          dy = Math.abs(p.y - s.cy) - s.h / 2;
+        if (Math.max(dx, dy) <= tol && Math.max(dx, dy) >= -tol) return true;
+        const q = w2s(p),
+          t = sliceTab(s);
+        return q.x >= t.x && q.x <= t.x + t.w && q.y >= t.y && q.y <= t.y + t.h;
+      }
     }
     return false;
   }
-  /* thin things (dimensions, labels, lines, circles) win over filled parts; among parts the smallest wins */
+  /* thin things (dimensions, labels, lines, circles) win over filled parts; among parts the smallest wins; slices come last */
   function pick(p: Pt): Shape | null {
     const tol = HIT_PX / cam.z;
     for (let i = doc.shapes.length - 1; i >= 0; i--) {
       const s = doc.shapes[i];
-      if (s.t !== "rect" && hitShape(s, p, tol)) return s;
+      if (s.t !== "rect" && s.t !== "slice" && hitShape(s, p, tol)) return s;
     }
     let best: Shape | null = null,
       area = Infinity;
@@ -252,13 +288,13 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
         area = s.w * s.h;
       }
     }
-    return best;
+    return best || doc.shapes.findLast((s) => s.t === "slice" && hitShape(s, p, tol)) || null;
   }
   type Handle = Pt & { key: string; round?: boolean; stem?: Pt };
   function handlesOf(s: Shape): Handle[] {
     const out: Handle[] = [];
     if (s.t === "line") out.push({ key: "p0", x: s.x1, y: s.y1 }, { key: "p1", x: s.x2, y: s.y2 });
-    else if (s.t === "rect") {
+    else if (s.t === "rect" || s.t === "slice") {
       const c = rectCorners(s);
       c.forEach((p, i) => out.push({ key: "c" + i, x: p.x, y: p.y }));
       for (let i = 0; i < 4; i++) {
@@ -266,6 +302,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
           b = c[(i + 1) % 4];
         if (dist(a, b) * cam.z >= 30) out.push({ key: "m" + i, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
       }
+      if (s.t === "slice") return out;
       const t = rad(s.rot || 0),
         off = s.h / 2 + 24 / cam.z;
       out.push({
@@ -639,7 +676,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
 
   function pathShape(s: Shape | NewShape) {
     ctx.beginPath();
-    if (s.t === "rect") {
+    if (s.t === "rect" || s.t === "slice") {
       const c = rectCorners(s).map(w2s);
       ctx.moveTo(c[0].x, c[0].y);
       for (let i = 1; i < 4; i++) ctx.lineTo(c[i].x, c[i].y);
@@ -653,6 +690,36 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       const c = w2s({ x: s.cx, y: s.cy });
       ctx.arc(c.x, c.y, Math.max(s.r * cam.z, 0.5), 0, Math.PI * 2);
     }
+  }
+  const sliceLabel = (v: SliceView) => [VIEWS[v].label.toUpperCase(), VIEWS[v].also];
+  /** Where a slice's name tab sits, in canvas pixels: on top of the frame, at its left end. */
+  function sliceTab(s: Pick<SliceShape, "cx" | "cy" | "w" | "h" | "view">) {
+    const a = w2s({ x: s.cx - s.w / 2, y: s.cy + s.h / 2 }),
+      [name, also] = sliceLabel(s.view);
+    ctx.font = "600 " + 13 * UI + "px " + C.fontDisplay;
+    const w1 = ctx.measureText(name).width;
+    ctx.font = "500 " + 11.5 * UI + "px " + C.fontBody;
+    const w2 = ctx.measureText(also).width;
+    return { x: a.x, y: a.y - 20 * UI, w: w1 + w2 + 21 * UI, h: 20 * UI, w1 };
+  }
+  function drawSlice(s: Pick<SliceShape, "cx" | "cy" | "w" | "h" | "view">, color = C.muted) {
+    const a = w2s({ x: s.cx - s.w / 2, y: s.cy + s.h / 2 }),
+      t = sliceTab(s),
+      [name, also] = sliceLabel(s.view);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2 * UI;
+    ctx.setLineDash([7 * UI, 4 * UI]);
+    ctx.strokeRect(a.x, a.y, s.w * cam.z, s.h * cam.z);
+    ctx.setLineDash([]);
+    ctx.fillStyle = color;
+    ctx.fillRect(t.x - 0.6 * UI, t.y, t.w, t.h);
+    ctx.fillStyle = C.paper;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.font = "600 " + 13 * UI + "px " + C.fontDisplay;
+    ctx.fillText(name, t.x + 7 * UI, t.y + 10.5 * UI);
+    ctx.font = "500 " + 11.5 * UI + "px " + C.fontBody;
+    ctx.fillText(also, t.x + 13 * UI + t.w1, t.y + 10.5 * UI);
   }
   function drawShape(s: Shape) {
     pathShape(s);
@@ -757,6 +824,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     }
   }
   function drawScene() {
+    for (const s of doc.shapes) if (s.t === "slice") drawSlice(s);
     for (const s of doc.shapes) if (s.t === "rect" || s.t === "line" || s.t === "circle") drawShape(s);
     if (prefs.sizes) drawSizeLabels();
     for (const s of doc.shapes)
@@ -857,6 +925,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       ctx.setLineDash([]);
       return;
     }
+    if (s.t === "slice") drawSlice(s, col);
     pathShape(s);
     ctx.strokeStyle = col;
     ctx.lineWidth = lw;
@@ -982,7 +1051,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     ctx.stroke();
     ctx.restore();
   }
-  const TYPED_LABEL: Record<string, string> = { line: "Length", board: "Length", rect: "Width, height", circle: "Radius", offset: "Distance" };
+  const TYPED_LABEL: Record<string, string> = { line: "Length", board: "Length", rect: "Width, height", circle: "Radius", offset: "Distance", slice: "Width, height" };
   /* the shape being drawn, plus the readout that follows the cursor */
   function drawOp() {
     let hud: string | string[] | null = null;
@@ -1010,6 +1079,13 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
           ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
           ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
           hud = fmtLen(Math.abs(p.x - op.p0.x)) + " × " + fmtLen(Math.abs(p.y - op.p0.y));
+          break;
+        }
+        case "slice": {
+          const w = Math.abs(p.x - op.p0.x),
+            h = Math.abs(p.y - op.p0.y);
+          drawSlice({ cx: (op.p0.x + p.x) / 2, cy: (op.p0.y + p.y) / 2, w, h, view: sliceView }, C.accent);
+          hud = fmtLen(w) + " × " + fmtLen(h);
           break;
         }
         case "circle": {
@@ -1225,9 +1301,15 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   function cloneShapes(list: Shape[], dx: number, dy: number): Shape[] {
     const used = new Set(doc.shapes.map((s) => s.id)),
       map = new Map<string, string>();
+    const views = doc.shapes.slice();
     const out = list.map((s) => {
       const c = clone(s);
       c.id = freshId(used);
+      if (c.t === "slice") {
+        // a copied view is the start of another one
+        c.view = freeView(views, c.view);
+        views.push(c);
+      }
       map.set(s.id, c.id);
       return c;
     });
@@ -1280,7 +1362,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     afterChange();
   }
   function duplicateSel() {
-    const list = selList();
+    const list = withContents(selList());
     if (!list.length) return;
     pushUndo();
     const off = gridSteps().minor * 4,
@@ -1292,7 +1374,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   let clipboard: Shape[] | null = null,
     pasteN = 0;
   function copySel() {
-    const list = selList();
+    const list = withContents(selList());
     if (list.length) {
       clipboard = clone(list);
       pasteN = 0;
@@ -1309,7 +1391,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     afterChange();
   }
   function nudge(dx: number, dy: number) {
-    const list = selList();
+    const list = withContents(selList());
     if (!list.length) return;
     pushUndo();
     for (const s of list) translate(s, dx, dy);
@@ -1327,6 +1409,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     hoverHandle = null;
     hoverEdge = null;
     if (t === "offset") renderOffsetOpts();
+    if (t === "slice") sliceView = freeView(doc.shapes);
     updateHint();
     updateCursor();
     requestDraw();
@@ -1428,6 +1511,19 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
         }
         pushUndo();
         made = addShape({ t: "rect", cx: (o.p0.x + pt.x) / 2, cy: (o.p0.y + pt.y) / 2, w, h: hgt, rot: 0, fill: true });
+        op = null;
+        break;
+      }
+      case "slice": {
+        const w = Math.abs(pt.x - o.p0.x),
+          hgt = Math.abs(pt.y - o.p0.y);
+        if (w < EPS || hgt < EPS) {
+          if (how.drag) cancelOp();
+          return;
+        }
+        pushUndo();
+        made = addShape({ t: "slice", cx: (o.p0.x + pt.x) / 2, cy: (o.p0.y + pt.y) / 2, w, h: hgt, view: sliceView });
+        sliceView = freeView(doc.shapes);
         op = null;
         break;
       }
@@ -1596,7 +1692,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       } else ang = dist(p0, p) < EPS ? 0 : Math.atan2(p.y - p0.y, p.x - p0.x);
       const z0 = (v: number) => (Math.abs(v) < 1e-12 ? 0 : v);
       commitOp({ x: p0.x + z0(Math.cos(ang)) * len, y: p0.y + z0(Math.sin(ang)) * len }, { click: true });
-    } else if (op.type === "rect") {
+    } else if (op.type === "rect" || op.type === "slice") {
       const parts = typed
         .split(/[,x×]/)
         .map((t) => t.trim())
@@ -1663,7 +1759,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   }
   function beginMove() {
     if (op.dup) {
-      const copies = cloneShapes(selList(), 0, 0);
+      const copies = cloneShapes(withContents(selList()), 0, 0);
       doc.shapes.push(...copies);
       sel = new Set(copies.map((c) => c.id));
     }
@@ -1671,10 +1767,10 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     op.refs = [];
     let grab: Pt | null = null,
       gd = 14 / cam.z;
-    for (const id of sel) {
-      const s = byId(id);
-      if (!s) continue;
-      op.orig.set(id, clone(s));
+    const moving = withContents(selList());
+    op.moving = new Set(moving.map((s) => s.id));
+    for (const s of moving) {
+      op.orig.set(s.id, clone(s));
       if (s.t === "dim" || s.t === "text") continue;
       for (const a of anchors(s)) {
         if (op.refs.length < 48) op.refs.push({ x: a.x, y: a.y });
@@ -1698,7 +1794,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       // any corner, midpoint or center of the moving parts may land on another part
       for (const r of op.refs as Pt[]) {
         const t = { x: r.x + dx0, y: r.y + dy0 },
-          sn = snapPoint(t, { exclude: sel, pointOnly: true });
+          sn = snapPoint(t, { exclude: op.moving, pointOnly: true });
         if (!sn.kind) continue;
         const d = Math.hypot(sn.x - t.x, sn.y - t.y);
         if (!best || d < best.d) best = { d, sn, r };
@@ -1709,7 +1805,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       d = { x: best.sn.x - best.r.x, y: best.sn.y - best.r.y };
       curSnap = best.sn;
     } else {
-      const sn = snapPoint({ x: op.ref.x + dx0, y: op.ref.y + dy0 }, { exclude: sel, from: op.ref, constrain: e.shiftKey, free });
+      const sn = snapPoint({ x: op.ref.x + dx0, y: op.ref.y + dy0 }, { exclude: op.moving, from: op.ref, constrain: e.shiftKey, free });
       d = { x: sn.x - op.ref.x, y: sn.y - op.ref.y };
       curSnap = sn;
     }
@@ -1782,14 +1878,14 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       }
       curSnap = sn;
       op.hud = fmtLen(Math.hypot(s.x2 - s.x1, s.y2 - s.y1)) + "   " + fmtAng(normAng(deg(Math.atan2(sn.y - other.y, sn.x - other.x))));
-    } else if (s.t === "rect") {
-      if (op.key === "rot") {
+    } else if (s.t === "rect" || s.t === "slice") {
+      if (s.t === "rect" && op.key === "rot") {
         const a = deg(Math.atan2(raw.y - o.cy, raw.x - o.cx)) - 90;
         s.rot = normAng(e.shiftKey ? Math.round(a / 15) * 15 : Math.round(a));
         op.hud = fmtAng(s.rot);
       } else {
         const sn = snapPoint(raw, { exclude: self, free });
-        resizeRect(s, o, op.key, sn);
+        resizeRect(s as RectShape, o, op.key, sn);
         curSnap = sn;
         op.hud = fmtLen(s.w) + " × " + fmtLen(s.h);
       }
@@ -1817,6 +1913,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   }
   function touches(s: Shape, bb: G.Box, r: G.Box) {
     if (bb.x1 < r.x0 || bb.x0 > r.x1 || bb.y1 < r.y0 || bb.y0 > r.y1) return false;
+    if (s.t === "slice") return false; // dragging a box inside a slice must not pick up the slice
     if (s.t !== "line") return true;
     const a = { x: s.x1, y: s.y1 },
       b = { x: s.x2, y: s.y2 },
@@ -2152,6 +2249,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
         copySel();
       } else if (k === "x") {
         copySel();
+        sel = new Set(withContents(selList()).map((s) => s.id));
         deleteSel();
       } else if (k === "v") {
         stop();
@@ -2168,7 +2266,15 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       return;
     }
     if (e.altKey) return;
+    // with the sheet out of sight, only what makes sense for the model
+    if (prefs.layout === "model" && !["3", "Escape", "Delete", "Backspace"].includes(k)) return;
     switch (k) {
+      case "3":
+        setLayout(prefs.layout === "sheet" ? "split" : prefs.layout === "split" ? "model" : "sheet");
+        return;
+      case "w":
+        setTool("slice");
+        return;
       case " ":
         stop();
         if (!spaceDown) {
@@ -2330,6 +2436,10 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
         return drawing && op.stage === 1 ? "Click the second point." : "Click two points to read the distance. Nothing is added to the drawing.";
       case "text":
         return "Click where the label goes, type it, press Enter.";
+      case "slice":
+        return drawing
+          ? "Click the opposite corner. Everything inside becomes the " + VIEWS[sliceView].label.toLowerCase() + " view."
+          : "Drag a frame around one view of the piece. Pick which side it shows below.";
     }
   }
   function updateReadout() {
@@ -2350,6 +2460,11 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     label: string;
     type: FieldView["type"];
     wide?: boolean;
+    /** A length that may be left blank. */
+    blank?: string;
+    tip?: string;
+    options?: { value: string; label: string }[];
+    show?: (s: any) => boolean;
     get: (s: any) => any;
     set?: (s: any, v: any) => void | false;
   };
@@ -2362,7 +2477,42 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   };
   const posX: FieldDef = { k: "x", label: "Left edge (X)", type: "len", get: (s) => bbox(s).x0, set: (s, v) => translate(s, v - bbox(s).x0, 0) };
   const posY: FieldDef = { k: "y", label: "Bottom edge (Y)", type: "len", get: (s) => bbox(s).y0, set: (s, v) => translate(s, 0, v - bbox(s).y0) };
+  // moving a slice by typing takes its contents along, like dragging it does
+  const carry = (s: Shape, dx: number, dy: number) => withContents([s]).forEach((c) => translate(c, dx, dy));
+  const setOr = (key: "depth" | "setback", min: number) => (s: any, v: number | null) => {
+    if (v == null) delete s[key];
+    else if (v < min) return false;
+    else s[key] = v;
+  };
+  const inSlice = (s: Shape) => !!sliceOf(s, doc.shapes);
+  const DEPTH: FieldDef[] = [
+    {
+      k: "depth", label: "Depth", type: "len", blank: "auto", show: inSlice, get: (s) => s.depth, set: setOr("depth", 1 / 64),
+      tip: "How far the part runs into the sheet, for the 3D model. Leave blank to read it from another view. On a circle inside a part, blank means a hole.",
+    },
+    {
+      k: "setback", label: "Set back", type: "len", blank: "auto", show: inSlice, get: (s) => s.setback, set: setOr("setback", 0),
+      tip: "From the near face of the whole piece to the near face of this part.",
+    },
+    {
+      k: "mirror", label: "Same on the far side", type: "bool", show: (s) => inSlice(s) && s.depth != null, get: (s) => !!s.mirror,
+      set: (s, v) => {
+        if (v) s.mirror = true;
+        else delete s.mirror;
+      },
+    },
+  ];
   const FIELDS: Record<Shape["t"], FieldDef[]> = {
+    slice: [
+      {
+        k: "view", label: "Shows the piece from", type: "choice", wide: true, get: (s) => s.view, set: (s, v) => (isView(v) ? void (s.view = v) : false),
+        options: VIEW_ORDER.map((v) => ({ value: v, label: VIEWS[v].label + " (" + VIEWS[v].also + ")" })),
+      },
+      { k: "w", label: "Width", type: "len", get: (s) => s.w, set: (s, v) => (v > 0 ? keepCorner(s, () => void (s.w = v)) : false) },
+      { k: "h", label: "Height", type: "len", get: (s) => s.h, set: (s, v) => (v > 0 ? keepCorner(s, () => void (s.h = v)) : false) },
+      { k: "x", label: "Left edge (X)", type: "len", get: (s) => bbox(s).x0, set: (s, v) => carry(s, v - bbox(s).x0, 0) },
+      { k: "y", label: "Bottom edge (Y)", type: "len", get: (s) => bbox(s).y0, set: (s, v) => carry(s, 0, v - bbox(s).y0) },
+    ],
     rect: [
       {
         k: "name",
@@ -2381,6 +2531,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       posY,
       { k: "rot", label: "Tilt", type: "ang", get: (s) => s.rot || 0, set: (s, v) => void (s.rot = normAng(v)) },
       { k: "fill", label: "Shaded as wood", type: "bool", get: (s) => s.fill !== false, set: (s, v) => void (s.fill = !!v) },
+      ...DEPTH,
     ],
     line: [
       {
@@ -2419,6 +2570,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       { k: "d", label: "Diameter", type: "len", get: (s) => s.r * 2, set: (s, v) => (v > 0 ? void (s.r = v / 2) : false) },
       { k: "cx", label: "Center X", type: "len", get: (s) => s.cx, set: (s, v) => void (s.cx = v) },
       { k: "cy", label: "Center Y", type: "len", get: (s) => s.cy, set: (s, v) => void (s.cy = v) },
+      ...DEPTH,
     ],
     dim: [
       { k: "val", label: "Measures", type: "ro", get: (s) => fmtLen(dimGeom(s).value) },
@@ -2432,9 +2584,10 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       { k: "y", label: "Y", type: "len", get: (s) => s.y, set: (s, v) => void (s.y = v) },
     ],
   };
-  const KIND: Record<Shape["t"], string> = { rect: "Rectangle", line: "Line", circle: "Circle", dim: "Dimension", text: "Text label" };
+  const KIND: Record<Shape["t"], string> = { rect: "Rectangle", line: "Line", circle: "Circle", dim: "Dimension", text: "Text label", slice: "Slice" };
   const fieldText = (d: FieldDef, s: Shape) => {
     const v = d.get(s);
+    if (v == null) return "";
     return d.type === "len" ? fmtField(v) : d.type === "ang" ? trimNum(v, 2) : String(v);
   };
   function inspectorView(): InspectorView {
@@ -2449,12 +2602,15 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       mode: "one",
       id: s.id,
       kind: KIND[s.t],
-      fields: FIELDS[s.t].map((d) => ({
+      fields: FIELDS[s.t].filter((d) => !d.show || d.show(s)).map((d) => ({
         k: d.k,
         label: d.label,
         type: d.type,
         wide: !!d.wide,
         value: d.type === "bool" ? !!d.get(s) : d.type === "ro" ? String(d.get(s)) : fieldText(d, s),
+        placeholder: d.blank,
+        tip: d.tip,
+        options: d.options,
         unit: d.type === "len" ? doc.units : d.type === "ang" ? "°" : undefined,
       })),
     };
@@ -2468,6 +2624,8 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     if (!d || !d.set) return { ok: false };
     let v: any;
     if (d.type === "bool") v = !!raw;
+    else if (d.type === "choice") v = String(raw);
+    else if (d.blank && !String(raw).trim()) v = undefined;
     else if (d.type === "text") v = String(raw).trim().slice(0, 120);
     else if (d.type === "ang") {
       v = parseFloat(String(raw));
@@ -2477,7 +2635,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       if (!Number.isFinite(v)) return { ok: false, text: fieldText(d, s) };
     }
     const cur = d.get(s);
-    if (typeof v === "number" ? Math.abs(v - cur) < 1e-9 : v === cur) return { ok: true, text: fieldText(d, s) };
+    if (typeof v === "number" && typeof cur === "number" ? Math.abs(v - cur) < 1e-9 : v === cur) return { ok: true, text: fieldText(d, s) };
     const before = snapshot();
     if (d.set(s, v) === false) return { ok: false, text: fieldText(d, s) };
     hist.past.push(before);
@@ -2490,7 +2648,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   function stepField(k: string, raw: string, dir: 1 | -1) {
     const s = selList()[0],
       d = s && FIELDS[s.t].find((d) => d.k === k);
-    if (!d || d.type === "text" || d.type === "bool" || d.type === "ro") return null;
+    if (!d || d.type === "text" || d.type === "choice" || d.type === "bool" || d.type === "ro") return null;
     const cur = d.type === "ang" ? parseFloat(raw) : parseLen(raw, doc.units);
     if (!Number.isFinite(cur)) return null;
     const st = d.type === "ang" ? 1 : snapStep() || 1 / 16,
@@ -2740,6 +2898,31 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     return { text: "Saved in this browser", tip: "Every change is kept in this browser as you work." };
   }
 
+  /* ================= the 3D model ================= */
+  let keepInView = false;
+  function setLayout(l: Layout) {
+    if (prefs.layout === l) return;
+    prefs.layout = l;
+    keepInView = true;
+    if (l === "model") {
+      closeText(true);
+      if (op) cancelOp();
+    }
+    savePrefs();
+    emit();
+  }
+  let modelCache: Model | null = null,
+    modelKey = "";
+  function modelView() {
+    const m = buildModel(doc.shapes, doc.units),
+      key = JSON.stringify(m);
+    if (key !== modelKey) {
+      modelKey = key;
+      modelCache = m;
+    }
+    return modelCache;
+  }
+
   /* ================= the chrome store ================= */
   function getUI(): UIState {
     if (uiCache && uiCacheV === uiVersion) return uiCache;
@@ -2767,6 +2950,11 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       toast: toastState && { id: toastState.id, msg: toastState.msg, actions: toastState.actions.map((a) => a.label) },
       link,
       activity,
+      layout: prefs.layout,
+      sliceView,
+      selection: [...sel],
+      model: prefs.layout === "sheet" ? null : modelView(),
+      modelDims: prefs.modelDims,
     };
     uiCacheV = uiVersion;
     return uiCache;
@@ -2776,7 +2964,14 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
   function resize() {
     const r = stage.getBoundingClientRect();
     dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const was = W;
     W = Math.max(60, Math.round(r.width));
+    if (keepInView && W !== was) {
+      // a panel opened or closed: show the same stretch of the sheet in the new width
+      keepInView = false;
+      cam.z = clamp((cam.z * W) / was, MIN_Z, MAX_Z);
+      updateReadout();
+    }
     H = Math.max(60, Math.round(r.height));
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
@@ -2878,6 +3073,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     wire();
     resize();
     zoomFit();
+    keepInView = true; // the panels beside the sheet mount after this
     updateReadout();
     updateCursor();
     emit();
@@ -2913,8 +3109,10 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     },
     addShape,
     cloneShapes,
+    withContents,
     removeIds,
     translate,
+    model: () => buildModel(doc.shapes, doc.units),
     afterChange,
     undo,
     redo,
@@ -2983,6 +3181,7 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
     },
     focus: () => canvas.focus({ preventScroll: true }),
     setTool(t: Tool) {
+      if (prefs.layout === "model" && t !== "select") setLayout("split"); // drawing needs the sheet
       setTool(t);
       canvas.focus();
     },
@@ -3009,6 +3208,21 @@ export function createEditor(canvas: HTMLCanvasElement, stage: HTMLElement, text
       prefs.inspector = prefs.inspector === false;
       savePrefs();
       emit();
+    },
+    setLayout(l: Layout) {
+      setLayout(l);
+      canvas.focus({ preventScroll: true });
+    },
+    toggleModelDims() {
+      prefs.modelDims = !prefs.modelDims;
+      savePrefs();
+      emit();
+    },
+    setSliceView(v: SliceView) {
+      sliceView = v;
+      emit();
+      canvas.focus();
+      requestDraw();
     },
     zoomIn: () => zoomAt(W / 2, H / 2, 1.3),
     zoomOut: () => zoomAt(W / 2, H / 2, 1 / 1.3),

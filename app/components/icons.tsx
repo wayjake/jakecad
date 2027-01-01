@@ -46,6 +46,12 @@ export const icons = {
       <path d="M6.6 9.9l1.6 1.6M9.1 7.4l1.6 1.6M11.6 4.9l1.6 1.6" />
     </>
   ),
+  slice: (
+    <>
+      <path d="M3 7.5h14v9H3z" strokeDasharray="2.4 2" />
+      <path d="M3 4h7" strokeWidth="3" />
+    </>
+  ),
   text: <path d="M4.5 5.5V4h11v1.5M10 4v12M7.5 16h5" />,
   undo: <path d="M7 4.5L3.5 8 7 11.5M4 8h7.5a4.25 4.25 0 010 8.5H9" />,
   redo: <path d="M13 4.5L16.5 8 13 11.5M16 8H8.5a4.25 4.25 0 000 8.5H11" />,

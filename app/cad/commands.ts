@@ -9,20 +9,24 @@
 import type { EditorCore } from "./editor.ts";
 import { anchorOf, clamp, rectCorners } from "./geometry.ts";
 import type { Method } from "./protocol.ts";
-import type { BoardSide, DimPt, DimShape, NewShape, RectShape, Shape } from "./types.ts";
+import { sliceOf } from "./model.ts";
+import type { BoardSide, Depth, DimPt, DimShape, NewShape, RectShape, Shape, SliceView } from "./types.ts";
 import { fmtLen, parseLen, toUnits, trimNum } from "./units.ts";
 import { makeBoard, normAng, rad } from "./geometry.ts";
+import { isView, VIEW_ORDER, VIEWS } from "./views.ts";
 
 type Len = number | string;
 type PointIn = { x: Len; y: Len };
 type DimEnd = PointIn | { shape: string; anchor: string };
 type Ids = string[] | undefined;
+type DepthIn = { depth?: Len | null; setback?: Len | null; mirror?: boolean };
 
 export type Command =
-  | { op: "add_rect"; x?: Len; y?: Len; cx?: Len; cy?: Len; width: Len; height: Len; rotation?: number; name?: string; fill?: boolean; as?: string }
+  | ({ op: "add_rect"; x?: Len; y?: Len; cx?: Len; cy?: Len; width: Len; height: Len; rotation?: number; name?: string; fill?: boolean; as?: string } & DepthIn)
   | { op: "add_board"; from: PointIn; to?: PointIn; length?: Len; angle?: number; width?: Len; side?: BoardSide; name?: string; as?: string }
   | { op: "add_line"; from: PointIn; to: PointIn; as?: string }
-  | { op: "add_circle"; cx: Len; cy: Len; r?: Len; diameter?: Len; as?: string }
+  | ({ op: "add_circle"; cx: Len; cy: Len; r?: Len; diameter?: Len; as?: string } & DepthIn)
+  | { op: "add_slice"; view: SliceView; x: Len; y: Len; width: Len; height: Len; as?: string }
   | { op: "add_dimension"; a: DimEnd; b: DimEnd; mode?: DimShape["mode"]; offset?: Len; as?: string }
   | { op: "add_text"; x: Len; y: Len; text: string; size?: Len; as?: string }
   | ({ op: "update"; id?: string } & Record<string, unknown>)
@@ -52,7 +56,29 @@ function describe(core: EditorCore, s: Shape) {
   const u = core.doc.units,
     n = (v: number) => toUnits(v, u),
     L = (v: number) => fmtLen(v, u);
+  const frame = sliceOf(s, core.doc.shapes),
+    slice = frame ? { slice: frame.view } : {};
+  const into = (d: Depth) => ({
+    ...(d.depth != null ? { depth: n(d.depth) } : {}),
+    ...(d.setback != null ? { setback: n(d.setback) } : {}),
+    ...(d.mirror ? { mirror: true } : {}),
+  });
   switch (s.t) {
+    case "slice": {
+      const x = s.cx - s.w / 2,
+        y = s.cy - s.h / 2;
+      return {
+        id: s.id,
+        type: "slice",
+        view: s.view,
+        x: n(x),
+        y: n(y),
+        width: n(s.w),
+        height: n(s.h),
+        contains: core.withContents([s]).slice(1).map((c) => c.id),
+        reads: `${VIEWS[s.view].label} slice (${VIEWS[s.view].also}), a ${L(s.w)} × ${L(s.h)} frame with its bottom-left at (${L(x)}, ${L(y)})`,
+      };
+    }
     case "rect": {
       const c0 = rectCorners(s)[0];
       return {
@@ -67,6 +93,8 @@ function describe(core: EditorCore, s: Shape) {
         cx: n(s.cx),
         cy: n(s.cy),
         fill: s.fill !== false,
+        ...slice,
+        ...into(s),
         reads: `${s.name ? s.name + ": " : ""}${L(s.w)} wide × ${L(s.h)} tall, bottom-left at (${L(c0.x)}, ${L(c0.y)})${s.rot ? `, tilted ${trimNum(s.rot, 1)}°` : ""}`,
       };
     }
@@ -85,7 +113,7 @@ function describe(core: EditorCore, s: Shape) {
       };
     }
     case "circle":
-      return { id: s.id, type: "circle", cx: n(s.cx), cy: n(s.cy), r: n(s.r), diameter: n(s.r * 2), reads: `circle ⌀ ${L(s.r * 2)} centered at (${L(s.cx)}, ${L(s.cy)})` };
+      return { id: s.id, type: "circle", cx: n(s.cx), cy: n(s.cy), r: n(s.r), diameter: n(s.r * 2), ...slice, ...into(s), reads: `circle ⌀ ${L(s.r * 2)} centered at (${L(s.cx)}, ${L(s.cy)})` };
     case "dim": {
       const g = core.dimGeom(s),
         end = (p: DimPt) => ({ x: n(p.x), y: n(p.y), ...(p.ref ? { shape: p.ref.id, anchor: p.ref.key } : {}) });
@@ -134,6 +162,28 @@ function drawingInfo(core: EditorCore) {
     cut_list: cutList(core),
   };
 }
+function modelInfo(core: EditorCore) {
+  const m = core.model(),
+    u = core.doc.units,
+    n = (v: number) => toUnits(v, u);
+  return {
+    units: u,
+    conventions:
+      "X runs west to east, Y south to north, Z up. The middle of the piece is X = 0, Y = 0 and its lowest part stands on Z = 0. " +
+      "The south slice is the front. `guessed` parts are seen from one direction only: give them a depth, or draw them in another view.",
+    views: m.views,
+    issues: m.issues.map((i) => ({ level: i.level, text: i.text, ids: i.ids })),
+    solids: m.solids.map((s) => ({
+      name: s.name || "Unnamed part",
+      size: { x: n(s.size[0]), y: n(s.size[1]), z: n(s.size[2]) },
+      at: { x: n(s.at[0]), y: n(s.at[1]), z: n(s.at[2]) },
+      ...(s.holes.length ? { holes: s.holes.length } : {}),
+      guessed: s.guessed,
+      from_shapes: s.ids,
+      reads: s.size.map((v) => fmtLen(v, u)).join(" × "),
+    })),
+  };
+}
 function selectionInfo(core: EditorCore) {
   const ids = core.selection(),
     h = core.hover();
@@ -165,6 +215,19 @@ function makeRunner(core: EditorCore) {
     if (!(n > 0)) fail(`${what} must be more than zero.`);
     return n;
   };
+  /** Sets, or with null clears, how a part continues into the sheet. */
+  const depthOf = (s: Depth, c: any, at: string) => {
+    if (c.depth === null) delete s.depth;
+    else if (c.depth !== undefined) s.depth = pos(c.depth, at + " depth");
+    if (c.setback === null) delete s.setback;
+    else if (c.setback !== undefined) {
+      s.setback = len(c.setback, at + " setback");
+      if (s.setback < 0) fail(`${at} setback can't be negative.`);
+    }
+    if (c.mirror === true) s.mirror = true;
+    else if (c.mirror !== undefined) delete s.mirror;
+  };
+  const view = (v: unknown, at: string): SliceView => (isView(v) ? v : fail(`${at}: view must be one of ${VIEW_ORDER.join(", ")}.`));
   const point = (p: any, what: string) => {
     if (!p || typeof p !== "object") fail(`${what} needs {x, y}.`);
     return { x: len(p.x, what + ".x"), y: len(p.y, what + ".y") };
@@ -227,7 +290,14 @@ function makeRunner(core: EditorCore) {
         }
         const r: Omit<RectShape, "id"> = { t: "rect", cx, cy, w, h, rot: normAng(Number(c.rotation) || 0), fill: c.fill !== false };
         if (c.name) r.name = String(c.name).slice(0, 120);
+        depthOf(r, c, at);
         add(r, c.as);
+        return;
+      }
+      case "add_slice": {
+        const w = pos(c.width, at + " width"),
+          h = pos(c.height, at + " height");
+        add({ t: "slice", cx: len(c.x, at + " x") + w / 2, cy: len(c.y, at + " y") + h / 2, w, h, view: view(c.view, at) }, c.as);
         return;
       }
       case "add_board": {
@@ -257,7 +327,8 @@ function makeRunner(core: EditorCore) {
       }
       case "add_circle": {
         const r = c.r != null ? pos(c.r, at + " r") : pos(c.diameter, at + " diameter (or r)") / 2;
-        add({ t: "circle", cx: len(c.cx, at + " cx"), cy: len(c.cy, at + " cy"), r }, c.as);
+        const made = add({ t: "circle", cx: len(c.cx, at + " cx"), cy: len(c.cy, at + " cy"), r }, c.as);
+        depthOf(made as Depth, c, at);
         return;
       }
       case "add_dimension": {
@@ -293,7 +364,7 @@ function makeRunner(core: EditorCore) {
           dx = p.x - b.x0;
           dy = p.y - b.y0;
         }
-        for (const s of list) {
+        for (const s of core.withContents(list)) {
           core.translate(s, dx, dy);
           changed.add(s.id);
         }
@@ -303,7 +374,7 @@ function makeRunner(core: EditorCore) {
         const list = resolveIds(c.ids).map((id) => core.byId(id)!);
         const dx = optLen(c.dx, at + " dx") ?? 0,
           dy = optLen(c.dy, at + " dy") ?? 0;
-        const copies = core.cloneShapes(list, dx, dy);
+        const copies = core.cloneShapes(core.withContents(list), dx, dy); // the listed shapes come first
         core.doc.shapes.push(...copies);
         copies.forEach((cp, k) => {
           created.push(cp.id);
@@ -330,13 +401,25 @@ function makeRunner(core: EditorCore) {
         return;
       }
       default:
-        fail(`${at}: unknown op. Use add_rect, add_board, add_line, add_circle, add_dimension, add_text, update, move, duplicate, delete, set_document or clear.`);
+        fail(`${at}: unknown op. Use add_rect, add_board, add_line, add_circle, add_slice, add_dimension, add_text, update, move, duplicate, delete, set_document or clear.`);
     }
   }
 
   function update(s: Shape, c: Record<string, unknown>, at: string) {
     const has = (k: string) => c[k] !== undefined && c[k] !== null;
+    if (s.t === "rect" || s.t === "circle") depthOf(s, c, at);
     switch (s.t) {
+      case "slice": {
+        // the frame alone: use move to take its contents along
+        const x = has("x") ? len(c.x, at + " x") : s.cx - s.w / 2,
+          y = has("y") ? len(c.y, at + " y") : s.cy - s.h / 2;
+        if (has("view")) s.view = view(c.view, at);
+        if (has("width")) s.w = pos(c.width, at + " width");
+        if (has("height")) s.h = pos(c.height, at + " height");
+        s.cx = x + s.w / 2;
+        s.cy = y + s.h / 2;
+        return;
+      }
       case "rect": {
         if (has("name")) {
           const v = String(c.name).trim().slice(0, 120);
@@ -457,6 +540,8 @@ export async function handleRequest(core: EditorCore, method: Method, params: an
   switch (method) {
     case "get_drawing":
       return drawingInfo(core);
+    case "get_model":
+      return modelInfo(core);
     case "get_selection":
       return selectionInfo(core);
     case "run":

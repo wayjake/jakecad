@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { BoardSide } from "~/cad/types";
+import { VIEW_ORDER, VIEWS } from "~/cad/views";
 import { Icon, icons } from "./icons";
 import { useEditor, useUI } from "./editor-context";
 
@@ -25,7 +26,7 @@ export function ExampleNote() {
   return (
     <div className="absolute left-[30px] top-[30px] flex max-w-[min(470px,calc(100%-44px))] flex-wrap items-center gap-x-3 gap-y-1.5 rounded border border-l-[3px] border-line border-l-accent bg-chrome py-2 pl-3 pr-2.5 text-[13px] shadow-[0_2px_10px_rgb(0_0_0/.1)]">
       <b className="font-display text-xs font-semibold uppercase leading-none tracking-[0.1em] text-accent">Example</b>
-      <span className="flex-[1_1_200px]">A 60 in × 24 in workbench, front and side views. Change it, or clear the sheet.</span>
+      <span className="flex-[1_1_200px]">A 60 in × 24 in workbench, front and side views, sliced for 3D. Change it, or clear the sheet.</span>
       <div className="flex gap-1.5">
         <button className="btn h-[26px] border-line text-[13px]" onClick={() => ed.startBlank()}>
           Start blank
@@ -81,6 +82,23 @@ export function BoardOptions() {
         {sides.map(([side, label, tip]) => (
           <button key={side} title={tip} aria-pressed={ui.boardSide === side} className={chip(ui.boardSide === side)} onClick={() => ed.setBoardSide(side)}>
             {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function SliceOptions() {
+  const ed = useEditor();
+  const { sliceView } = useUI();
+  return (
+    <div className={opts}>
+      <span className="text-muted">Shows the piece from</span>
+      <div className="flex flex-wrap gap-1">
+        {VIEW_ORDER.map((v) => (
+          <button key={v} title={VIEWS[v].also} aria-pressed={sliceView === v} className={chip(sliceView === v)} onClick={() => ed.setSliceView(v)}>
+            {VIEWS[v].label}
           </button>
         ))}
       </div>

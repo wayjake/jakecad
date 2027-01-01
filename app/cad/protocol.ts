@@ -9,7 +9,7 @@
 
 export const HUB_PATH = "/__cad";
 
-export type Method = "get_drawing" | "get_selection" | "run" | "undo" | "redo" | "select" | "render" | "view";
+export type Method = "get_drawing" | "get_selection" | "run" | "undo" | "redo" | "select" | "render" | "view" | "get_model";
 
 /** agent -> hub -> editor */
 export type RequestMsg = { type: "request"; reqId: string; method: Method; params?: unknown };
