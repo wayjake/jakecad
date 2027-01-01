@@ -1,4 +1,5 @@
-import type { BoardSide, DimPt, DimShape, Doc, NewShape, Pt, RectShape, Shape } from "./types.ts";
+import { isView } from "./views.ts";
+import type { BoardSide, Depth, DimPt, DimShape, Doc, NewShape, Pt, RectShape, Shape } from "./types.ts";
 
 export const EPS = 1e-7;
 export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -190,6 +191,7 @@ export function bbox(s: Shape, shapes: Shape[], textW: TextWidth = approxTextW):
     case "line":
       return { x0: Math.min(s.x1, s.x2), y0: Math.min(s.y1, s.y2), x1: Math.max(s.x1, s.x2), y1: Math.max(s.y1, s.y2) };
     case "rect":
+    case "slice":
       return boundsOf(rectCorners(s));
     case "circle":
       return { x0: s.cx - s.r, y0: s.cy - s.r, x1: s.cx + s.r, y1: s.cy + s.r };
@@ -225,6 +227,7 @@ export function translate(s: Shape, dx: number, dy: number, shapes: Shape[]) {
       break;
     case "rect":
     case "circle":
+    case "slice":
       s.cx += dx;
       s.cy += dy;
       break;
@@ -304,16 +307,23 @@ export function normalizeDoc(d: any): Doc {
     if (p.ref && typeof p.ref.id === "string" && typeof p.ref.key === "string") o.ref = { id: p.ref.id, key: p.ref.key };
     return o;
   };
+  const depth = (s: any): Depth => ({
+    ...(num(s.depth) && s.depth > 0 ? { depth: s.depth } : {}),
+    ...(num(s.setback) && s.setback >= 0 ? { setback: s.setback } : {}),
+    ...(s.mirror === true ? { mirror: true } : {}),
+  });
   const ids = new Set<string>();
   for (const s of Array.isArray(d.shapes) ? d.shapes.slice(0, 5000) : []) {
     if (!s || typeof s !== "object") continue;
     let o: NewShape | null = null;
     if (s.t === "line" && num(s.x1) && num(s.y1) && num(s.x2) && num(s.y2)) o = { t: "line", x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 };
     else if (s.t === "rect" && num(s.cx) && num(s.cy) && num(s.w) && num(s.h) && s.w > 0 && s.h > 0) {
-      const r: Omit<RectShape, "id"> = { t: "rect", cx: s.cx, cy: s.cy, w: s.w, h: s.h, rot: num(s.rot) ? s.rot : 0, fill: s.fill !== false };
+      const r: Omit<RectShape, "id"> = { t: "rect", cx: s.cx, cy: s.cy, w: s.w, h: s.h, rot: num(s.rot) ? s.rot : 0, fill: s.fill !== false, ...depth(s) };
       if (typeof s.name === "string" && s.name) r.name = s.name.slice(0, 120);
       o = r;
-    } else if (s.t === "circle" && num(s.cx) && num(s.cy) && num(s.r) && s.r > 0) o = { t: "circle", cx: s.cx, cy: s.cy, r: s.r };
+    } else if (s.t === "circle" && num(s.cx) && num(s.cy) && num(s.r) && s.r > 0) o = { t: "circle", cx: s.cx, cy: s.cy, r: s.r, ...depth(s) };
+    else if (s.t === "slice" && num(s.cx) && num(s.cy) && num(s.w) && num(s.h) && s.w > 0 && s.h > 0 && isView(s.view))
+      o = { t: "slice", cx: s.cx, cy: s.cy, w: s.w, h: s.h, view: s.view };
     else if (s.t === "dim") {
       const a = pt(s.a),
         b = pt(s.b);
@@ -329,12 +339,12 @@ export function normalizeDoc(d: any): Doc {
   return out;
 }
 
-/** A 60 × 24 × 34 in bench: 4×4 legs, 2×4 aprons and stretchers, a doubled plywood top. */
+/** A 60 × 24 × 34 in bench: 4×4 legs, 2×4 aprons and stretchers, a doubled plywood top. Sliced for 3D. */
 export function exampleDoc(): Doc {
   const S: Shape[] = [];
   let n = 0;
-  const R = (name: string, x0: number, y0: number, x1: number, y1: number) => {
-    const s: RectShape = { id: "ex" + ++n, t: "rect", cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0, rot: 0, fill: true, name };
+  const R = (name: string, x0: number, y0: number, x1: number, y1: number, into: Depth = {}) => {
+    const s: RectShape = { id: "ex" + ++n, t: "rect", cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0, rot: 0, fill: true, name, ...into };
     S.push(s);
     return s;
   };
@@ -343,18 +353,23 @@ export function exampleDoc(): Doc {
     return { x: a.x, y: a.y, ref: { id: s.id, key } };
   };
   const D = (a: DimPt, b: DimPt, mode: DimShape["mode"], off: number) => S.push({ id: "ex" + ++n, t: "dim", a, b, mode, off });
+  S.push({ id: "ex" + ++n, t: "slice", cx: 27.5, cy: 12.5, w: 81, h: 61, view: "south" });
+  S.push({ id: "ex" + ++n, t: "slice", cx: 88, cy: 12.5, w: 32, h: 61, view: "east" });
+  // the rails run between the legs, so the other view can't show how thick they are
+  const longRail = { depth: 1.5, setback: 2, mirror: true },
+    shortRail = { depth: 1.5, setback: 3, mirror: true };
   S.push({ id: "ex" + ++n, t: "line", x1: -8, y1: 0, x2: 108, y2: 0 });
   const top = R("Top", 0, 32.5, 60, 34),
     legL = R("Leg", 3, 0, 6.5, 32.5),
     legR = R("Leg", 53.5, 0, 57, 32.5);
-  R("Long apron", 6.5, 29, 53.5, 32.5);
-  const str = R("Long stretcher", 6.5, 6, 53.5, 9.5);
-  R("Shelf", 6.5, 9.5, 53.5, 10.25);
+  R("Long apron", 6.5, 29, 53.5, 32.5, longRail);
+  const str = R("Long stretcher", 6.5, 6, 53.5, 9.5, longRail);
+  R("Shelf", 6.5, 9.5, 53.5, 10.25, { depth: 20, setback: 2 });
   const top2 = R("Top", 76, 32.5, 100, 34),
     leg3 = R("Leg", 78, 0, 81.5, 32.5),
     leg4 = R("Leg", 94.5, 0, 98, 32.5);
-  R("Short apron", 81.5, 29, 94.5, 32.5);
-  R("Short stretcher", 81.5, 6, 94.5, 9.5);
+  R("Short apron", 81.5, 29, 94.5, 32.5, shortRail);
+  R("Short stretcher", 81.5, 6, 94.5, 9.5, shortRail);
   D(P(top, "c3"), P(top, "c2"), "h", 5);
   D(P(legL, "c0"), P(top, "c3"), "v", -8);
   D(P(legL, "c1"), P(legR, "c0"), "h", -5);

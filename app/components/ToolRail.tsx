@@ -19,6 +19,9 @@ const GROUPS: { tool: Tool; key: string; label: string; title: string }[][] = [
     { tool: "measure", key: "M", label: "Tape measure", title: "Tape measure: check a distance without adding anything (M)" },
     { tool: "text", key: "T", label: "Text label", title: "Text label (T)" },
   ],
+  [
+    { tool: "slice", key: "W", label: "Slice", title: "Slice: frame one view of the piece (front, side, top…) to build the 3D model (W)" },
+  ],
 ];
 
 export function ToolRail() {

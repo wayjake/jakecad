@@ -154,6 +154,17 @@ const Anchor = z.object({
 });
 const DimEnd = z.union([Anchor, Point]).describe("A point {x, y}, or an anchor on a shape {shape, anchor}; an anchored end follows the shape when it moves.");
 
+const View = z
+  .enum(["top", "bottom", "north", "east", "south", "west"])
+  .describe(
+    "The side of the piece the slice looks at. South is the front. On paper, right is: south/top/bottom → east, north → west, east → north (the back), west → south (the front). Up is the piece's up; in top it is north, in bottom south.",
+  );
+const DepthFields = {
+  depth: Len.nullable().optional().describe("3D: how far the part runs into the sheet. Only needed when no other slice shows it. On a circle inside a part, no depth means a hole. null clears it."),
+  setback: Len.nullable().optional().describe("3D: from the near face of the whole piece to the near face of this part. null clears it."),
+  mirror: z.boolean().optional().describe("3D: with depth, also put a copy the same distance in from the far side, e.g. front and back aprons."),
+};
+
 const commands = {
   add_rect: z.object({
     op: z.literal("add_rect"),
@@ -166,6 +177,7 @@ const commands = {
     rotation: z.number().optional().describe("Tilt in degrees about the center, counter-clockwise."),
     name: z.string().optional().describe('Part name for the cut list, e.g. "Leg".'),
     fill: z.boolean().optional().describe("Shade as wood (default true)."),
+    ...DepthFields,
     as: As,
   }),
   add_board: z.object({
@@ -186,6 +198,16 @@ const commands = {
     cy: Len,
     r: Len.optional(),
     diameter: Len.optional().describe("Instead of r."),
+    ...DepthFields,
+    as: As,
+  }),
+  add_slice: z.object({
+    op: z.literal("add_slice"),
+    view: View,
+    x: Len.describe("Left edge of the frame."),
+    y: Len.describe("Bottom edge of the frame."),
+    width: Len,
+    height: Len,
     as: As,
   }),
   add_dimension: z.object({
@@ -228,6 +250,8 @@ const commands = {
     mode: z.enum(["h", "v", "aligned"]).optional().describe("dimension"),
     a: DimEnd.optional().describe("dimension"),
     b: DimEnd.optional().describe("dimension"),
+    view: View.optional().describe("slice"),
+    ...DepthFields,
   }),
   move: z.object({
     op: z.literal("move"),
@@ -260,7 +284,8 @@ const server = new McpServer(
     instructions:
       "JakeCAD is a 2D drafting app for woodworking plans, open in the user's browser. These tools act on that live drawing: changes appear on screen at once, " +
       "and get_selection tells you what the user has clicked. Read get_drawing first for units and ids. Build several parts in one `build` call; " +
-      "use render_drawing to look at the result. The user can undo anything you do with Ctrl/⌘ Z.",
+      "use render_drawing to look at the result. " +
+      "For 3D, draw each view of the piece apart on the sheet and frame each with add_slice; a part needs the same name and matching size in two views to be placed. Check with get_model. The user can undo anything you do with Ctrl/⌘ Z.",
   },
 );
 
@@ -278,6 +303,18 @@ server.registerTool(
     annotations: { readOnlyHint: true },
   },
   guard(async () => ok(await request("get_drawing"))),
+);
+
+server.registerTool(
+  "get_model",
+  {
+    title: "Get the 3D model",
+    description:
+      "The solid parts worked out from the slices: each part's size and position in X, Y, Z, the shapes it came from, and what is missing or doesn't agree between views. Use it after drawing slices to check the piece fits together.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  },
+  guard(async () => ok(await request("get_model"))),
 );
 
 server.registerTool(
@@ -316,6 +353,10 @@ const single: Record<keyof typeof commands, { title: string; description: string
   add_board: { title: "Add a board", description: "Add a fixed-width plank along a line, at any angle, e.g. a brace. Give from/to, or from + length + angle." },
   add_line: { title: "Add a line", description: "Add a straight line, e.g. the floor or a center line." },
   add_circle: { title: "Add a circle", description: "Add a circle, e.g. a hole, dowel or caster." },
+  add_slice: {
+    title: "Add a slice",
+    description: "Frame one view of the piece (front, side, top…). Parts inside it become that view; slices together make the 3D model, see get_model.",
+  },
   add_dimension: { title: "Add a dimension", description: "Add a dimension that stays on the drawing. Anchor its ends to shapes so it updates when they change." },
   add_text: { title: "Add a label", description: "Add a text label." },
   update: { title: "Change a shape", description: "Change one shape's size, position, rotation, name or text. Leave out id to change the selected shape." },

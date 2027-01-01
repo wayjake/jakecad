@@ -101,6 +101,9 @@ export function Inspector() {
             <span className="kbd">Enter</span>. Each further <span className="kbd">Enter</span> adds another.
           </li>
           <li>
+            <b className="font-semibold text-ink">See it in 3D:</b> frame each view with Slice <span className="kbd">W</span>, then press <span className="kbd">3</span>. Parts with the same name in two views join up.
+          </li>
+          <li>
             <b className="font-semibold text-ink">Straight lines:</b> hold <span className="kbd">Shift</span> to lock to 45° steps.
           </li>
           <li>
@@ -149,6 +152,20 @@ function Field({ f }: { f: FieldView }) {
       </div>
     );
 
+  if (f.type === "choice")
+    return (
+      <label className={"flex min-w-0 flex-col gap-[3px] text-xs text-muted " + (f.wide ? "col-span-2" : "")}>
+        <span>{f.label}</span>
+        <select value={String(f.value)} onChange={(e) => ed.commitField(f.k, e.target.value)} className="h-[30px] rounded-md border border-line bg-paper px-1.5 text-sm text-ink">
+          {f.options?.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+
   if (f.type === "bool")
     return (
       <label className="col-span-2 flex min-h-[30px] items-center gap-2 text-[13px] text-ink">
@@ -158,7 +175,7 @@ function Field({ f }: { f: FieldView }) {
     );
 
   return (
-    <label className={"flex min-w-0 flex-col gap-[3px] text-xs text-muted " + (f.wide ? "col-span-2" : "")}>
+    <label title={f.tip} className={"flex min-w-0 flex-col gap-[3px] text-xs text-muted " + (f.wide ? "col-span-2" : "")}>
       <span>{f.label}</span>
       <div
         className={
@@ -169,6 +186,7 @@ function Field({ f }: { f: FieldView }) {
         <input
           ref={input}
           value={draft}
+          placeholder={f.placeholder}
           autoComplete="off"
           spellCheck={false}
           onChange={(e) => setDraft(e.target.value)}
